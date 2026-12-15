@@ -24,3 +24,11 @@ If the Emscripten SDL2 port can't be downloaded, clone SDL `release-2.32.10` and
 ## Keyboard (desktop testing)
 
 Arrows steer, Z accelerate, X brake, Space gear, 5 coin, 1 start, F5 menu.
+
+## Controls (web/controls.js)
+
+Control schemes plug into `Controls.register({ id, name, analog, prepare, attach, detach, options })`.
+Each writes `Controls.state.steer` (-1..1), `accel` and `brake` (0..1); the page pushes these into the
+engine every frame through `cannonball_set_analog`. Buttons go through `cannonball_set_button`.
+Current schemes: keyboard/gamepad, touch thumb-drag, tilt. The ⚙ button switches schemes and tunes them;
+choices are saved in localStorage.

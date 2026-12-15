@@ -253,6 +253,31 @@ static void web_frame()
     }
 }
 
+// ---- Control hooks for the web page ----
+static int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+// steer: -1000 (full left) .. 1000 (full right). accel/brake: 0 .. 1000.
+extern "C" EMSCRIPTEN_KEEPALIVE void cannonball_set_analog(int enabled, int steer, int accel, int brake)
+{
+    web_analog.enabled = enabled != 0;
+    steer = clampi(steer, -1000, 1000);
+    web_analog.steer = 0x80 + (steer * (0xB8 - 0x80)) / 1000; // engine steering range 0x48..0xB8
+    web_analog.accel = (clampi(accel, 0, 1000) * 0xFF) / 1000;
+    web_analog.brake = (clampi(brake, 0, 1000) * 0xFF) / 1000;
+}
+
+// button: an Input::presses value (e.g. 6 = gear, 8 = start, 14 = menu)
+extern "C" EMSCRIPTEN_KEEPALIVE void cannonball_set_button(int button, int down)
+{
+    if (button >= 0 && button <= Input::MENU)
+        input.keys[button] = down != 0;
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE int cannonball_get_state()
+{
+    return state;
+}
+
 extern "C" EMSCRIPTEN_KEEPALIVE void cannonball_pause_audio(int paused)
 {
     if (paused) audio.pause_audio(); else audio.resume_audio();

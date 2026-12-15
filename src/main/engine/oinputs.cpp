@@ -48,8 +48,22 @@ void OInputs::init()
     coin2       = false;
 }
 
+#ifdef __EMSCRIPTEN__
+// Analog input supplied by the web page's control schemes (touch, tilt, face tracking).
+web_analog_t web_analog = { false, 0x80, 0, 0 };
+#endif
+
 void OInputs::tick()
 {
+#ifdef __EMSCRIPTEN__
+    if (web_analog.enabled)
+    {
+        input_steering = web_analog.steer;
+        input_acc      = web_analog.accel;
+        input_brake    = web_analog.brake;
+        return;
+    }
+#endif
     // Digital Controls: Simulate Analog
     if (!input.analog || !input.gamepad)
     {

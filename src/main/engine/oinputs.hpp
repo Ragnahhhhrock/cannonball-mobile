@@ -94,3 +94,14 @@ private:
 };
 
 extern OInputs oinputs;
+
+#ifdef __EMSCRIPTEN__
+struct web_analog_t
+{
+    bool enabled;
+    int  steer;  // STEERING_MIN (0x48) .. STEERING_MAX (0xB8), centre 0x80
+    int  accel;  // 0 .. 0xFF
+    int  brake;  // 0 .. 0xFF
+};
+extern web_analog_t web_analog;
+#endif

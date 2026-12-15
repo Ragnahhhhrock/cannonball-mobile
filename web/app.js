@@ -117,6 +117,8 @@ function startGame() {
   } catch (e) {
     if (e !== 'unwind' && !(e && e.name === 'ExitStatus')) throw e;
   }
+  // Controls start inside this tap so iOS motion/camera permission prompts are allowed.
+  Controls.init();
   // Save hiscores/settings to IndexedDB regularly and when the page is hidden.
   setInterval(() => syncFS(false), 15000);
 }

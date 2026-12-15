@@ -7,6 +7,6 @@ emcmake cmake -S "$ROOT/cmake" -B "$ROOT/build-web" -DTARGET=emscripten.cmake -D
 cmake --build "$ROOT/build-web" -j"$(nproc 2>/dev/null || echo 4)"
 mkdir -p "$ROOT/dist"
 cp "$ROOT/build-web/cannonball.js" "$ROOT/build-web/cannonball.wasm" "$ROOT/build-web/cannonball.data" "$ROOT/dist/"
-cp "$ROOT/web/index.html" "$ROOT/web/app.js" "$ROOT/web/manifest.webmanifest" "$ROOT/web/_headers" "$ROOT/dist/"
+cp "$ROOT/web/index.html" "$ROOT/web/app.js" "$ROOT/web/controls.js" "$ROOT/web/manifest.webmanifest" "$ROOT/web/_headers" "$ROOT/dist/"
 cp "$ROOT/res/icon.png" "$ROOT/dist/icon.png"
 echo "Built to $ROOT/dist"
