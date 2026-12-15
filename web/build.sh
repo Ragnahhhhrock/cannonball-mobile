@@ -3,7 +3,7 @@
 # Output goes to dist/, which can be served by any static HTTPS host.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-emcmake cmake -S "$ROOT/cmake" -B "$ROOT/build-web" -DTARGET=emscripten.cmake -DCMAKE_BUILD_TYPE=Release
+emcmake cmake -S "$ROOT/cmake" -B "$ROOT/build-web" -DTARGET=emscripten.cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 cmake --build "$ROOT/build-web" -j"$(nproc 2>/dev/null || echo 4)"
 mkdir -p "$ROOT/dist"
 cp "$ROOT/build-web/cannonball.js" "$ROOT/build-web/cannonball.wasm" "$ROOT/build-web/cannonball.data" "$ROOT/dist/"
