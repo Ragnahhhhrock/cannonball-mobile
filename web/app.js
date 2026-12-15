@@ -97,9 +97,34 @@ async function clearRoms() {
   showRomState();
 }
 
+// ---- Sound on iPhone ----
+// Web Audio is silenced by the ring/silent switch unless the page asks for a "playback" session.
+// The audio context is also created and resumed inside the start tap, which iOS requires.
+function unlockAudio() {
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  Module.SDL2 = Module.SDL2 || {};
+  if (!Module.SDL2.audioContext) Module.SDL2.audioContext = new AC({ latencyHint: 'interactive' });
+  const ctx = Module.SDL2.audioContext;
+  if (ctx.state !== 'running') ctx.resume().catch(() => {});
+  // Older iOS: playing a (silent) media element switches the audio session to playback.
+  if (!navigator.audioSession) {
+    const a = new Audio('data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=');
+    a.setAttribute('playsinline', '');
+    a.play().catch(() => {});
+  }
+}
+// Resume sound after interruptions (calls, Siri, switching apps) on the next touch.
+['pointerdown', 'touchend', 'keydown'].forEach((t) => document.addEventListener(t, () => {
+  const ctx = Module.SDL2 && Module.SDL2.audioContext;
+  if (started && ctx && ctx.state !== 'running') ctx.resume().catch(() => {});
+}, true));
+
 function startGame() {
   if (started) return;
   started = true;
+  unlockAudio();
   $('overlay').classList.add('hidden');
   document.body.classList.add('playing');
   // Full screen where the browser allows it (Android, iPad). iPhone uses Add to Home Screen instead.
