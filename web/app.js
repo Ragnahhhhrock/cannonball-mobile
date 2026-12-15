@@ -1,0 +1,156 @@
+// Cannonball Mobile - browser front end.
+// Handles ROM loading (zip or loose files), persistence in IndexedDB, and starting the engine.
+'use strict';
+
+const REQUIRED_ROM = 'epr-10381b.132';
+const $ = (id) => document.getElementById(id);
+const show = (id, on) => $(id).classList.toggle('hidden', !on);
+const status = (msg) => { $('status').textContent = msg || ''; };
+
+let started = false;
+
+function syncFS(populate) {
+  return new Promise((resolve) => Module.FS.syncfs(populate, (err) => {
+    if (err) console.warn('syncfs', err);
+    resolve();
+  }));
+}
+
+function haveRoms() {
+  try { Module.FS.stat('/roms/' + REQUIRED_ROM); return true; } catch (e) { return false; }
+}
+
+function showRomState() {
+  show('loading', false);
+  show('need-roms', !haveRoms());
+  show('ready', haveRoms());
+}
+
+// ---- Minimal zip reader (stored + deflate), using the browser's DecompressionStream ----
+async function inflateRaw(bytes) {
+  const ds = new DecompressionStream('deflate-raw');
+  const stream = new Blob([bytes]).stream().pipeThrough(ds);
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+async function readZip(buf) {
+  const dv = new DataView(buf);
+  const u8 = new Uint8Array(buf);
+  // Find End Of Central Directory record
+  let eocd = -1;
+  for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 65557); i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('Not a valid zip file');
+  const count = dv.getUint16(eocd + 10, true);
+  let p = dv.getUint32(eocd + 16, true);
+  const files = [];
+  for (let n = 0; n < count; n++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) throw new Error('Bad zip directory');
+    const method = dv.getUint16(p + 10, true);
+    const csize = dv.getUint32(p + 20, true);
+    const nameLen = dv.getUint16(p + 28, true);
+    const extraLen = dv.getUint16(p + 30, true);
+    const commentLen = dv.getUint16(p + 32, true);
+    const localOff = dv.getUint32(p + 42, true);
+    const name = new TextDecoder().decode(u8.subarray(p + 46, p + 46 + nameLen));
+    p += 46 + nameLen + extraLen + commentLen;
+    if (name.endsWith('/')) continue;
+    const lNameLen = dv.getUint16(localOff + 26, true);
+    const lExtraLen = dv.getUint16(localOff + 28, true);
+    const start = localOff + 30 + lNameLen + lExtraLen;
+    const raw = u8.subarray(start, start + csize);
+    let data;
+    if (method === 0) data = raw.slice();
+    else if (method === 8) data = await inflateRaw(raw);
+    else throw new Error('Unsupported zip compression in ' + name);
+    files.push({ name: name.split('/').pop(), data });
+  }
+  return files;
+}
+
+async function importFiles(fileList) {
+  status('Reading ROMs…');
+  let count = 0;
+  for (const f of fileList) {
+    const buf = await f.arrayBuffer();
+    const entries = f.name.toLowerCase().endsWith('.zip') ? await readZip(buf)
+                                                          : [{ name: f.name, data: new Uint8Array(buf) }];
+    for (const e of entries) {
+      if (!e.name || e.name.startsWith('.')) continue;
+      Module.FS.writeFile('/roms/' + e.name.toLowerCase(), e.data);
+      count++;
+    }
+  }
+  await syncFS(false);
+  if (haveRoms()) status(count + ' ROM files saved on this device.');
+  else status('Those files are missing ' + REQUIRED_ROM + '. Please choose the OutRun Rev B set (outrun.zip).');
+  showRomState();
+}
+
+async function clearRoms() {
+  for (const name of Module.FS.readdir('/roms')) {
+    if (name !== '.' && name !== '..') Module.FS.unlink('/roms/' + name);
+  }
+  await syncFS(false);
+  status('ROMs removed from this device.');
+  showRomState();
+}
+
+function startGame() {
+  if (started) return;
+  started = true;
+  $('overlay').classList.add('hidden');
+  status('');
+  $('canvas').focus();
+  // Keep settings in persistent storage so menu changes survive a reload.
+  try { Module.FS.stat('/save/config.xml'); }
+  catch (e) { Module.FS.writeFile('/save/config.xml', Module.FS.readFile('/config.xml')); }
+  try {
+    Module.callMain(['-cfgfile', '/save/config.xml']);
+  } catch (e) {
+    if (e !== 'unwind' && !(e && e.name === 'ExitStatus')) throw e;
+  }
+  // Save hiscores/settings to IndexedDB regularly and when the page is hidden.
+  setInterval(() => syncFS(false), 15000);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!started) return;
+  if (document.hidden) {
+    syncFS(false);
+    Module._cannonball_pause_audio(1);
+  } else {
+    Module._cannonball_pause_audio(0);
+  }
+});
+
+// ---- Emscripten Module setup ----
+var Module = {
+  canvas: document.getElementById('canvas'),
+  print: (t) => console.log(t),
+  printErr: (t) => console.warn(t),
+  preRun: [function () {
+    const FS = Module.FS;
+    FS.mkdir('/roms');
+    FS.mkdir('/save');
+    FS.mount(Module.IDBFS, {}, '/roms');
+    FS.mount(Module.IDBFS, {}, '/save');
+    Module.addRunDependency('idbfs');
+    FS.syncfs(true, (err) => {
+      if (err) console.warn('syncfs', err);
+      Module.removeRunDependency('idbfs');
+    });
+  }],
+  onRuntimeInitialized: showRomState,
+  setStatus: (t) => { if (t && !started) status(t); },
+  onAbort: (what) => { status('Engine error: ' + what); $('overlay').classList.remove('hidden'); },
+};
+window.Module = Module;
+
+$('rom-input').addEventListener('change', (e) => {
+  importFiles(e.target.files).catch((err) => status('Could not read ROMs: ' + err.message));
+  e.target.value = '';
+});
+$('start-btn').addEventListener('click', startGame);
+$('clear-btn').addEventListener('click', () => clearRoms());

@@ -265,3 +265,11 @@ pip-log.txt
 .DS_Store
 old_version
 
+# Browser build outputs
+build-web/
+build-dbg/
+dist/
+# Never commit ROMs
+roms/*
+!roms/roms.txt
+*.zip

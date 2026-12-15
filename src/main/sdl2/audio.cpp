@@ -238,6 +238,15 @@ void Audio::tick()
         gap_est = (int) (gap - (bytes_per_ms)*(SDL_GetTicks() - callbacktick));
 
     // if there isn't enough room...
+#ifdef __EMSCRIPTEN__
+    // Browser: the audio callback runs on this same thread, so we can't wait for it.
+    // Drop this frame's samples instead of blocking.
+    if (gap + bytes_written > dsp_buffer_bytes)
+    {
+        SDL_UnlockAudio();
+        return;
+    }
+#endif
     while (gap + bytes_written > dsp_buffer_bytes) 
     {
         // then we allow the callback to run..

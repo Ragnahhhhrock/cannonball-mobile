@@ -11,6 +11,10 @@
 // SDL Library
 #include <SDL.h>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
 // SDL Specific Code
 #include "sdl2/timer.hpp"
 #include "sdl2/input.hpp"
@@ -75,8 +79,12 @@ static void process_events(void)
         {
             case SDL_KEYDOWN:
                 // Handle key presses.
+#ifndef __EMSCRIPTEN__
                 if (event.key.keysym.sym == SDLK_ESCAPE)
                     state = STATE_QUIT;
+                else
+#endif
+                if (false) {}
                 else
                     input.handle_key_down(&event.key.keysym);
                 break;
@@ -207,8 +215,57 @@ static void tick()
     }
 }
 
+#ifdef __EMSCRIPTEN__
+// ------------------------------------------------------------------------------------------------
+// Browser main loop: driven by requestAnimationFrame. Runs as many engine frames as real time
+// requires (capped), so the game keeps the correct speed on 60Hz and 120Hz displays.
+// ------------------------------------------------------------------------------------------------
+static double web_last = 0;
+static double web_acc  = 0;
+
+static void web_frame()
+{
+    double now = emscripten_get_now();
+    if (web_last == 0) web_last = now - frame_ms;
+    web_acc += now - web_last;
+    web_last = now;
+
+    // Avoid a spiral of death after the tab was hidden
+    if (web_acc > frame_ms * 4) web_acc = frame_ms * 4;
+
+    double step = frame_ms * audio.adjust_speed();
+    bool ran = false;
+    while (web_acc >= step)
+    {
+        web_acc -= step;
+        tick();
+        video.prepare_frame();
+        audio.tick();
+        ran = true;
+    }
+    if (ran)
+        video.render_frame();
+
+    if (state == STATE_QUIT)
+    {
+        emscripten_cancel_main_loop();
+        quit_func(0);
+    }
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void cannonball_pause_audio(int paused)
+{
+    if (paused) audio.pause_audio(); else audio.resume_audio();
+}
+#endif
+
 static void main_loop()
 {
+#ifdef __EMSCRIPTEN__
+    emscripten_set_main_loop(web_frame, 0, 1);
+    return;
+#endif
+
     // FPS Counter (If Enabled)
     Timer fps_count;
     int frame = 0;
@@ -310,7 +367,12 @@ int main(int argc, char* argv[])
         std::cout << "Unable to load controller mapping" << std::endl;
 
     // Initialize timer and video systems
+#ifdef __EMSCRIPTEN__
+    // No haptic support in the browser build of SDL2
+    if (SDL_Init(SDL_INIT_TIMER | SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) == -1)
+#else
     if (SDL_Init(SDL_INIT_TIMER | SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER | SDL_INIT_HAPTIC) == -1)
+#endif
     {
         std::cerr << "SDL Initialization Failed: " << SDL_GetError() << std::endl;
         return 1;

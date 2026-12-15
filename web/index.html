@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#000000">
+<title>Cannonball Mobile</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #eee;
+    font-family: -apple-system, system-ui, sans-serif; overflow: hidden;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: none; }
+  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  canvas#canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges;
+    max-width: 100vw; max-height: 100vh; width: 100vw; height: auto; aspect-ratio: 398 / 224; outline: none; }
+  @media (min-aspect-ratio: 398/224) { canvas#canvas { width: auto; height: 100vh; } }
+  #overlay { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 14px; background: rgba(0,0,0,.88); text-align: center; padding: 20px; }
+  #overlay.hidden { display: none; }
+  h1 { margin: 0; font-size: 28px; letter-spacing: 1px; color: #ffcc33; }
+  p { margin: 0; max-width: 460px; line-height: 1.4; color: #bbb; font-size: 15px; }
+  button, label.btn { font: inherit; font-size: 18px; font-weight: 600; padding: 14px 28px; border-radius: 12px;
+    border: 0; background: #ffcc33; color: #000; cursor: pointer; }
+  button.secondary { background: #333; color: #eee; font-size: 14px; padding: 10px 18px; }
+  #status { min-height: 1.4em; color: #8fd; font-size: 14px; }
+  input[type=file] { display: none; }
+  .hidden { display: none !important; }
+  small { color: #777; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas></div>
+
+<div id="overlay">
+  <h1>CANNONBALL</h1>
+  <div id="loading"><p>Loading engine…</p></div>
+
+  <div id="need-roms" class="hidden">
+    <p>Choose your OutRun (Rev B) ROM set. Pick the <b>outrun.zip</b> file, or select all the ROM files.
+       They stay on this device and are remembered for next time.</p>
+    <br>
+    <label class="btn" for="rom-input">Choose ROMs</label>
+    <input id="rom-input" type="file" multiple accept=".zip,application/zip,*/*">
+  </div>
+
+  <div id="ready" class="hidden">
+    <button id="start-btn">Tap to start</button>
+    <br>
+    <button id="clear-btn" class="secondary">Forget ROMs</button>
+    <br>
+    <small>Keyboard: arrows steer, Z accelerate, X brake, Space gear, 5 coin, 1 start, F5 menu</small>
+  </div>
+
+  <div id="status"></div>
+</div>
+
+<script src="app.js"></script>
+<script async src="cannonball.js"></script>
+</body>
+</html>

@@ -36,6 +36,8 @@ public:
 
     void init();
     void tick();
+    void pause_audio();
+    void resume_audio();
     void start_audio();
     void stop_audio();
     double adjust_speed();
@@ -74,8 +76,6 @@ private:
     double avg_gap;
 
     void clear_buffers();
-    void pause_audio();
-    void resume_audio();
 
     // SDL2 audio device
     SDL_AudioDeviceID dev;

@@ -244,11 +244,13 @@ endif()
 # Library Setup
 # -----------------------------------------------------------------------------
 
+if(NOT WEB)
 set(BOOST_INCLUDEDIR ${boost_dir})
 find_package(Boost REQUIRED)
 
 set(SDL2_DIR ${sdl2_dir})
 find_package(SDL2 REQUIRED)
+endif()
 message("SDL2 Include  : ${SDL2_INCLUDE_DIRS}")
 message("SDL2 Libraries: ${SDL2_LIBRARIES}")
 
