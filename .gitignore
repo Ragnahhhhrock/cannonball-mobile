@@ -273,3 +273,4 @@ dist/
 roms/*
 !roms/roms.txt
 *.zip
+.cache/

@@ -34,7 +34,7 @@ const Controls = {
     this.hold(btn, true);
     setTimeout(() => this.hold(btn, false), ms);
   },
-  hold(btn, down) { if (window.Module && Module._cannonball_set_button) Module._cannonball_set_button(btn, down ? 1 : 0); },
+  hold(btn, down) { if (window.CB && CB._cannonball_set_button) CB._cannonball_set_button(btn, down ? 1 : 0); },
 
   async use(id) {
     if (!this.schemes[id]) id = this.order[0];
@@ -61,8 +61,8 @@ const Controls = {
     this.use(this.settings.scheme).then((ok) => { if (!ok) this.use(isTouch ? 'touch-drag' : 'keyboard'); });
     const loop = () => {
       requestAnimationFrame(loop);
-      if (!window.Module || !Module._cannonball_get_state) return;
-      const gs = Module._cannonball_get_state();
+      if (!window.CB || !CB._cannonball_get_state) return;
+      const gs = CB._cannonball_get_state();
       document.body.dataset.gs = gs === STATE_MENU ? 'menu' : gs === STATE_GAME ? 'game' : 'other';
       const s = this.state, analog = this.active && this.active.analog;
       let steer = s.steer * (this.settings.invert ? -1 : 1);
@@ -70,7 +70,7 @@ const Controls = {
       if (this.settings.autoAccel && s.brake < 0.1) accel = 1;
       // In the front-end menu, analog input would scroll the menu, so send neutral values.
       if (gs !== STATE_GAME) { steer = 0; accel = 0; }
-      Module._cannonball_set_analog(analog ? 1 : 0, Math.round(steer * 1000), Math.round(accel * 1000), Math.round(s.brake * 1000));
+      CB._cannonball_set_analog(analog ? 1 : 0, Math.round(steer * 1000), Math.round(accel * 1000), Math.round(s.brake * 1000));
     };
     requestAnimationFrame(loop);
   },
@@ -103,7 +103,7 @@ function holdButton(parent, cls, label, onChange) {
 
 function pedals(layer, ctl, opts = {}) {
   const wrap = el('div', 'pedals ' + (opts.cls || ''), null, layer);
-  holdButton(wrap, 'brake', 'BRAKE', (d) => { ctl.state.brake = d ? 1 : 0; });
+  holdButton(wrap, 'brake', 'BRAKE', (d) => { ctl.pedalBrake = d; ctl.state.brake = d ? 1 : 0; });
   holdButton(wrap, 'gas', 'GAS', (d) => { ctl.state.accel = d ? 1 : 0; });
   holdButton(wrap, 'gear', 'GEAR', (d) => { if (d) ctl.tap(BTN.GEAR); });
   return wrap;

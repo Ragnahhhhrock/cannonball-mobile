@@ -10,14 +10,14 @@ const status = (msg) => { $('status').textContent = msg || ''; };
 let started = false;
 
 function syncFS(populate) {
-  return new Promise((resolve) => Module.FS.syncfs(populate, (err) => {
+  return new Promise((resolve) => CB.FS.syncfs(populate, (err) => {
     if (err) console.warn('syncfs', err);
     resolve();
   }));
 }
 
 function haveRoms() {
-  try { Module.FS.stat('/roms/' + REQUIRED_ROM); return true; } catch (e) { return false; }
+  try { CB.FS.stat('/roms/' + REQUIRED_ROM); return true; } catch (e) { return false; }
 }
 
 function showRomState() {
@@ -78,7 +78,7 @@ async function importFiles(fileList) {
                                                           : [{ name: f.name, data: new Uint8Array(buf) }];
     for (const e of entries) {
       if (!e.name || e.name.startsWith('.')) continue;
-      Module.FS.writeFile('/roms/' + e.name.toLowerCase(), e.data);
+      CB.FS.writeFile('/roms/' + e.name.toLowerCase(), e.data);
       count++;
     }
   }
@@ -89,8 +89,8 @@ async function importFiles(fileList) {
 }
 
 async function clearRoms() {
-  for (const name of Module.FS.readdir('/roms')) {
-    if (name !== '.' && name !== '..') Module.FS.unlink('/roms/' + name);
+  for (const name of CB.FS.readdir('/roms')) {
+    if (name !== '.' && name !== '..') CB.FS.unlink('/roms/' + name);
   }
   await syncFS(false);
   status('ROMs removed from this device.');
@@ -104,9 +104,9 @@ function unlockAudio() {
   try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return;
-  Module.SDL2 = Module.SDL2 || {};
-  if (!Module.SDL2.audioContext) Module.SDL2.audioContext = new AC({ latencyHint: 'interactive' });
-  const ctx = Module.SDL2.audioContext;
+  CB.SDL2 = CB.SDL2 || {};
+  if (!CB.SDL2.audioContext) CB.SDL2.audioContext = new AC({ latencyHint: 'interactive' });
+  const ctx = CB.SDL2.audioContext;
   if (ctx.state !== 'running') ctx.resume().catch(() => {});
   // Older iOS: playing a (silent) media element switches the audio session to playback.
   if (!navigator.audioSession) {
@@ -117,7 +117,7 @@ function unlockAudio() {
 }
 // Resume sound after interruptions (calls, Siri, switching apps) on the next touch.
 ['pointerdown', 'touchend', 'keydown'].forEach((t) => document.addEventListener(t, () => {
-  const ctx = Module.SDL2 && Module.SDL2.audioContext;
+  const ctx = CB.SDL2 && CB.SDL2.audioContext;
   if (started && ctx && ctx.state !== 'running') ctx.resume().catch(() => {});
 }, true));
 
@@ -135,10 +135,10 @@ function startGame() {
   status('');
   $('canvas').focus();
   // Keep settings in persistent storage so menu changes survive a reload.
-  try { Module.FS.stat('/save/config.xml'); }
-  catch (e) { Module.FS.writeFile('/save/config.xml', Module.FS.readFile('/config.xml')); }
+  try { CB.FS.stat('/save/config.xml'); }
+  catch (e) { CB.FS.writeFile('/save/config.xml', CB.FS.readFile('/config.xml')); }
   try {
-    Module.callMain(['-cfgfile', '/save/config.xml']);
+    CB.callMain(['-cfgfile', '/save/config.xml']);
   } catch (e) {
     if (e !== 'unwind' && !(e && e.name === 'ExitStatus')) throw e;
   }
@@ -152,9 +152,9 @@ document.addEventListener('visibilitychange', () => {
   if (!started) return;
   if (document.hidden) {
     syncFS(false);
-    Module._cannonball_pause_audio(1);
+    CB._cannonball_pause_audio(1);
   } else {
-    Module._cannonball_pause_audio(0);
+    CB._cannonball_pause_audio(0);
   }
 });
 
@@ -164,28 +164,28 @@ document.addEventListener('visibilitychange', () => {
 document.addEventListener('dblclick', (e) => e.preventDefault(), { passive: false });
 document.addEventListener('touchmove', (e) => { if (started) e.preventDefault(); }, { passive: false });
 
-// ---- Emscripten Module setup ----
-var Module = {
+// ---- Emscripten module setup (modularized, so other wasm libraries can't clobber it) ----
+const CB = {
   canvas: document.getElementById('canvas'),
   print: (t) => console.log(t),
   printErr: (t) => console.warn(t),
   preRun: [function () {
-    const FS = Module.FS;
+    const FS = CB.FS;
     FS.mkdir('/roms');
     FS.mkdir('/save');
-    FS.mount(Module.IDBFS, {}, '/roms');
-    FS.mount(Module.IDBFS, {}, '/save');
-    Module.addRunDependency('idbfs');
+    FS.mount(CB.IDBFS, {}, '/roms');
+    FS.mount(CB.IDBFS, {}, '/save');
+    CB.addRunDependency('idbfs');
     FS.syncfs(true, (err) => {
       if (err) console.warn('syncfs', err);
-      Module.removeRunDependency('idbfs');
+      CB.removeRunDependency('idbfs');
     });
   }],
   onRuntimeInitialized: showRomState,
   setStatus: (t) => { if (!started) status(t && !t.startsWith('Running') ? t : ''); },
   onAbort: (what) => { status('Engine error: ' + what); $('overlay').classList.remove('hidden'); },
 };
-window.Module = Module;
+window.CB = CB;
 
 $('rom-input').addEventListener('change', (e) => {
   importFiles(e.target.files).catch((err) => status('Could not read ROMs: ' + err.message));
@@ -193,3 +193,5 @@ $('rom-input').addEventListener('change', (e) => {
 });
 $('start-btn').addEventListener('click', startGame);
 $('clear-btn').addEventListener('click', () => clearRoms());
+
+createCannonball(CB);
