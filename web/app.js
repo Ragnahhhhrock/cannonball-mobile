@@ -101,6 +101,12 @@ function startGame() {
   if (started) return;
   started = true;
   $('overlay').classList.add('hidden');
+  document.body.classList.add('playing');
+  // Full screen where the browser allows it (Android, iPad). iPhone uses Add to Home Screen instead.
+  const el = document.documentElement;
+  const fs = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (fs) { try { const r = fs.call(el, { navigationUI: 'hide' }); if (r && r.catch) r.catch(() => {}); } catch (e) {} }
+  if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(() => {});
   status('');
   $('canvas').focus();
   // Keep settings in persistent storage so menu changes survive a reload.
@@ -125,6 +131,12 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+// ---- Stop iOS pinch/double-tap zoom and page bounce while playing ----
+['gesturestart', 'gesturechange', 'gestureend'].forEach((t) =>
+  document.addEventListener(t, (e) => e.preventDefault(), { passive: false }));
+document.addEventListener('dblclick', (e) => e.preventDefault(), { passive: false });
+document.addEventListener('touchmove', (e) => { if (started) e.preventDefault(); }, { passive: false });
+
 // ---- Emscripten Module setup ----
 var Module = {
   canvas: document.getElementById('canvas'),
@@ -143,7 +155,7 @@ var Module = {
     });
   }],
   onRuntimeInitialized: showRomState,
-  setStatus: (t) => { if (t && !started) status(t); },
+  setStatus: (t) => { if (!started) status(t && !t.startsWith('Running') ? t : ''); },
   onAbort: (what) => { status('Engine error: ' + what); $('overlay').classList.remove('hidden'); },
 };
 window.Module = Module;

@@ -1,0 +1,10 @@
+/*
+  X-Content-Type-Options: nosniff
+  Permissions-Policy: camera=(self), accelerometer=(self), gyroscope=(self)
+
+/index.html
+  Cache-Control: no-cache
+/app.js
+  Cache-Control: no-cache
+/cannonball.*
+  Cache-Control: no-cache
