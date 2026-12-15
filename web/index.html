@@ -26,7 +26,14 @@
     gap: 12px; background: #000; color: #ffcc33; font-size: 20px; font-weight: 600; text-align: center; z-index: 20; }
   #rotate .phone { width: 40px; height: 70px; border: 4px solid #ffcc33; border-radius: 8px; animation: turn 2s ease-in-out infinite; }
   @keyframes turn { 0%,20% { transform: rotate(0); } 60%,100% { transform: rotate(-90deg); } }
-  @media (orientation: portrait) and (pointer: coarse) { body.playing #rotate { display: flex; } }
+  /* Portrait (e.g. rotation lock on): game at the top, controls in the space below. */
+  @media (orientation: portrait) {
+    body.playing #stage { align-items: flex-start; padding-top: calc(env(safe-area-inset-top) + 56px); }
+    body.playing canvas#canvas { width: 100%; }
+    body.playing #portrait-tip { display: block; }
+  }
+  #portrait-tip { display: none; position: absolute; left: 0; right: 0; top: calc(env(safe-area-inset-top) + 64px + 56.3vw);
+    text-align: center; font-size: 12px; color: rgba(255,255,255,.45); padding: 0 20px; }
   /* ---- On-screen controls ---- */
   #hud { position: fixed; inset: 0; pointer-events: none; display: none; z-index: 5;
     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
@@ -93,6 +100,7 @@
 
 <div id="hud">
   <div id="controls"></div>
+  <div id="portrait-tip">For a bigger view, turn off rotation lock in Control Centre and turn the phone sideways.</div>
   <div id="menunav"></div>
   <div id="topbar"></div>
   <div id="settings" class="hidden">
@@ -107,7 +115,6 @@
   </div>
 </div>
 
-<div id="rotate"><div class="phone"></div><div>Turn your phone sideways</div></div>
 
 <div id="overlay">
   <h1>CANNONBALL</h1>
