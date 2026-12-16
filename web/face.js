@@ -42,11 +42,32 @@ const Face = {
       console.warn('camera', e);
       return false;
     }
+    // iOS Safari: the video must be muted + playsinline *before* it gets the stream, must be in
+    // the page to deliver frames, and pauses whenever it is moved, so it is re-played on every move.
     const v = this.video = document.createElement('video');
-    v.setAttribute('playsinline', ''); v.muted = true; v.autoplay = true;
+    v.setAttribute('playsinline', ''); v.setAttribute('webkit-playsinline', '');
+    v.setAttribute('muted', ''); v.setAttribute('autoplay', '');
+    v.muted = true; v.autoplay = true; v.playsInline = true;
     v.srcObject = this.stream;
-    await v.play().catch(() => {});
+    this.attachVideo(document.getElementById('cam-park'), 'parked-video');
     return true;
+  },
+
+  attachVideo(parent, cls) {
+    const v = this.video;
+    if (!v || !parent) return;
+    v.className = cls;
+    if (v.parentNode !== parent) parent.prepend(v);
+    const p = v.play();
+    if (p && p.catch) p.catch((e) => { if (e.name !== 'AbortError') this.lastError = 'video: ' + e.message; });
+  },
+
+  status() {
+    const v = this.video;
+    const cam = !v ? 'off' : v.videoWidth ? `${v.videoWidth}×${v.videoHeight}${v.paused ? ' (paused)' : ''}` : `starting (${v.readyState})`;
+    const model = this.source === 'hands' ? (this.gestures ? 'ready' : this.gLoading ? 'loading…' : 'not loaded')
+                                          : (this.landmarker ? 'ready' : this.loading ? 'loading…' : 'not loaded');
+    return `Camera: ${cam} · Tracking: ${model}${this.lastError ? ' · ' + this.lastError : ''}`;
   },
 
   stopCamera() {
@@ -62,8 +83,10 @@ const Face = {
     const { FilesetResolver } = await import('./mediapipe/vision_bundle.mjs');
     const fileset = await FilesetResolver.forVisionTasks('./mediapipe/wasm');
     const opts = (delegate) => Object.assign({ baseOptions: { modelAssetPath: './mediapipe/' + model, delegate }, runningMode: 'VIDEO' }, extra);
-    try { return await Task.createFromOptions(fileset, opts('GPU')); }
-    catch (e) { console.warn('GPU delegate failed, using CPU', e); return Task.createFromOptions(fileset, opts('CPU')); }
+    // Try the GPU first; if it errors or hangs (seen on some iPhones), fall back to the CPU.
+    const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('GPU start timed out')), 8000));
+    try { return await Promise.race([Task.createFromOptions(fileset, opts('GPU')), timeout]); }
+    catch (e) { console.warn('GPU delegate failed, using CPU', e); this.lastError = ''; return Task.createFromOptions(fileset, opts('CPU')); }
   },
 
   // Face landmarker
@@ -73,7 +96,7 @@ const Face = {
       const { FaceLandmarker } = await import('./mediapipe/vision_bundle.mjs');
       this.landmarker = await this.createTask(FaceLandmarker, 'face_landmarker.task', { numFaces: 1 });
     })();
-    this.loading.catch(() => { this.loading = null; });
+    this.loading.catch((e) => { this.lastError = 'face: ' + (e && e.message || e); this.loading = null; });
     return this.loading;
   },
 
@@ -86,7 +109,7 @@ const Face = {
         numHands: 2, minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
       });
     })();
-    this.gLoading.catch((e) => { console.warn('gestures', e); this.gLoading = null; });
+    this.gLoading.catch((e) => { console.warn('gestures', e); this.lastError = 'hands: ' + (e && e.message || e); this.gLoading = null; });
     return this.gLoading;
   },
   ready() { return this.source === 'hands' ? this.loadGestures() : this.load(); },
@@ -108,7 +131,7 @@ const Face = {
   runGestures(v) {
     if (!this.gestures) { this.loadGestures(); return null; }
     let res;
-    try { res = this.gestures.recognizeForVideo(v, performance.now()); } catch (e) { return null; }
+    try { res = this.gestures.recognizeForVideo(v, performance.now()); } catch (e) { this.lastError = 'track: ' + e.message; return null; }
     this.handleGestures(res);
     return res;
   },
@@ -150,6 +173,7 @@ const Face = {
 
   loop() {
     const v = this.video;
+    if (v && v.paused && v.srcObject) v.play().catch(() => {});
     if (!v || v.readyState < 2 || v.currentTime === this.lastTime) return;
     this.lastTime = v.currentTime;
     this.frame++;
@@ -223,8 +247,9 @@ const FaceCal = {
         </div>
       </div>`;
     const camBox = root.querySelector('.fc-cam');
-    camBox.prepend(Face.video);
-    Face.video.className = 'fc-video';
+    Face.attachVideo(camBox, 'fc-video');
+    const info = el('div', 'fc-info', Face.status(), root.querySelector('.fc-side'));
+    const infoT = setInterval(() => { if (!root.contains(info)) clearInterval(infoT); else info.textContent = Face.status(); }, 500);
     const dots = root.querySelector('.fc-dots');
     const step = root.querySelector('#fc-step'), bar = root.querySelector('#fc-bar'), tag = root.querySelector('#fc-face');
     const wheel = root.querySelector('#fc-wheel');
@@ -315,6 +340,7 @@ const FaceCal = {
     root.querySelector('#fc-done').addEventListener('click', () => {
       token++;
       Face.onSample = null;
+      Face.attachVideo(document.getElementById('cam-park'), 'parked-video');
       root.classList.add('hidden');
       root.innerHTML = '';
       Controls.overlayResume();
@@ -357,7 +383,7 @@ function cameraScheme(def) {
       if (s.faceGestureGears || def.source === 'hands') Face.loadGestures();
       pedals(layer, ctl, { cls: 'split' });
 
-      const showPreview = () => { if (Face.video && s.facePreview) { Face.video.className = 'face-video'; preview.appendChild(Face.video); } };
+      const showPreview = () => { if (Face.video && s.facePreview) Face.attachVideo(preview, 'face-video'); };
       const openCal = this._openCal = () => FaceCal.open(() => { showPreview(); Face.start(); });
 
       this._tick = () => {
