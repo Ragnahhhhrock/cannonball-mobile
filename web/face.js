@@ -1,14 +1,19 @@
-// Cannonball Mobile - face tracking control scheme.
+// Cannonball Mobile - camera control schemes: face tracking and a hand-tracked virtual wheel.
 //
-// Uses the front camera and MediaPipe Face Landmarker (served from ./mediapipe/).
-// Steering comes from either head tilt (roll) or head turn (yaw), mapped through a
-// three-point calibration (centre, full left, full right). Optional: open mouth to brake.
+// Uses the front camera and MediaPipe (served from ./mediapipe/).
+//  - Face: steer by head tilt (roll) or head turn (yaw). Optional open-mouth brake.
+//  - Hands: hold an invisible steering wheel with both hands; the angle between them steers.
+//    Both palms open = brake.
+// Both map a raw signal through a three-point calibration (centre, full left, full right),
+// and both can shift gear with a thumbs up (high) / thumbs down (low).
 'use strict';
 
 const Face = {
-  video: null, stream: null, landmarker: null, loading: null,
-  running: false, lastTime: -1, raw: null, mouth: 0, seen: false, lostAt: 0, smooth: 0,
-  onSample: null, // calibration screen listens here
+  source: 'face',           // 'face' or 'hands', set by the active scheme
+  video: null, stream: null, landmarker: null, loading: null, gestures: null, gLoading: null,
+  running: false, looping: false, lastTime: -1, frame: 0,
+  raw: null, seen: false, mouth: 0, palms: false, hands: [], smooth: 0,
+  onSample: null, onShift: null,
 
   settings() {
     const s = Controls.settings;
@@ -18,10 +23,14 @@ const Face = {
     s.faceMouthBrake ??= false;
     s.facePreview ??= true;
     s.faceGestureGears ??= true;  // thumbs up = high gear, thumbs down = low gear
+    s.handDead ??= 0.06;
+    s.handSmooth ??= 0.35;
+    s.handPalmBrake ??= true;
     return s;
   },
-  calKey() { return 'faceCal_' + this.settings().faceMode; },
+  calKey() { return this.source === 'hands' ? 'handCal' : 'faceCal_' + this.settings().faceMode; },
   cal() { return this.settings()[this.calKey()]; },
+  dead() { return this.source === 'hands' ? this.settings().handDead : this.settings().faceDead; },
 
   async startCamera() {
     if (this.stream) return true;
@@ -46,75 +55,83 @@ const Face = {
     this.stream = null;
     if (this.video) this.video.remove();
     this.video = null;
+    this.seen = false; this.raw = null;
   },
 
+  async createTask(Task, model, extra) {
+    const { FilesetResolver } = await import('./mediapipe/vision_bundle.mjs');
+    const fileset = await FilesetResolver.forVisionTasks('./mediapipe/wasm');
+    const opts = (delegate) => Object.assign({ baseOptions: { modelAssetPath: './mediapipe/' + model, delegate }, runningMode: 'VIDEO' }, extra);
+    try { return await Task.createFromOptions(fileset, opts('GPU')); }
+    catch (e) { console.warn('GPU delegate failed, using CPU', e); return Task.createFromOptions(fileset, opts('CPU')); }
+  },
+
+  // Face landmarker
   load() {
     if (this.loading) return this.loading;
     this.loading = (async () => {
-      const { FilesetResolver, FaceLandmarker } = await import('./mediapipe/vision_bundle.mjs');
-      const fileset = await FilesetResolver.forVisionTasks('./mediapipe/wasm');
-      const opts = (delegate) => ({
-        baseOptions: { modelAssetPath: './mediapipe/face_landmarker.task', delegate },
-        runningMode: 'VIDEO', numFaces: 1,
-      });
-      try { this.landmarker = await FaceLandmarker.createFromOptions(fileset, opts('GPU')); }
-      catch (e) { console.warn('GPU delegate failed, using CPU', e); this.landmarker = await FaceLandmarker.createFromOptions(fileset, opts('CPU')); }
+      const { FaceLandmarker } = await import('./mediapipe/vision_bundle.mjs');
+      this.landmarker = await this.createTask(FaceLandmarker, 'face_landmarker.task', { numFaces: 1 });
     })();
     this.loading.catch(() => { this.loading = null; });
     return this.loading;
   },
 
-  // Hand gesture recognizer, loaded only when gesture gear shifting is on.
+  // Hand tracking + gestures (one model gives both)
   loadGestures() {
     if (this.gLoading) return this.gLoading;
     this.gLoading = (async () => {
-      const { FilesetResolver, GestureRecognizer } = await import('./mediapipe/vision_bundle.mjs');
-      const fileset = await FilesetResolver.forVisionTasks('./mediapipe/wasm');
-      const opts = (delegate) => ({
-        baseOptions: { modelAssetPath: './mediapipe/gesture_recognizer.task', delegate },
-        runningMode: 'VIDEO', numHands: 1,
-        minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
+      const { GestureRecognizer } = await import('./mediapipe/vision_bundle.mjs');
+      this.gestures = await this.createTask(GestureRecognizer, 'gesture_recognizer.task', {
+        numHands: 2, minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
       });
-      try { this.gestures = await GestureRecognizer.createFromOptions(fileset, opts('GPU')); }
-      catch (e) { console.warn('GPU delegate failed for gestures, using CPU', e); this.gestures = await GestureRecognizer.createFromOptions(fileset, opts('CPU')); }
     })();
     this.gLoading.catch((e) => { console.warn('gestures', e); this.gLoading = null; });
     return this.gLoading;
   },
+  ready() { return this.source === 'hands' ? this.loadGestures() : this.load(); },
 
-  // Thumbs up / down shift gear once the same gesture is held for a few frames.
-  gFrame: 0, gLast: null, gCount: 0, gFired: false, onShift: null,
-  checkGesture(v) {
+  // ---- Gestures: thumbs up / down shift gear once held for a few checks ----
+  gLast: null, gCount: 0, gFired: false,
+  handleGestures(res) {
+    const names = (res.gestures || []).map((g) => (g[0] && g[0].score > 0.6 ? g[0].categoryName : 'None'));
+    this.palms = names.length === 2 && names.every((n) => n === 'Open_Palm');
     if (!this.settings().faceGestureGears) return;
-    if (!this.gestures) { this.loadGestures(); return; }
-    if (++this.gFrame % 3) return; // ~10 checks a second is plenty and keeps the phone cool
-    let res;
-    try { res = this.gestures.recognizeForVideo(v, performance.now()); } catch (e) { return; }
-    const g = res.gestures && res.gestures[0] && res.gestures[0][0];
-    const name = g && g.score > 0.6 ? g.categoryName : 'None';
+    const name = names.find((n) => n === 'Thumb_Up' || n === 'Thumb_Down') || 'None';
     if (name === this.gLast) this.gCount++; else { this.gLast = name; this.gCount = 1; this.gFired = false; }
-    if (this.gFired || this.gCount < 3) return;
-    if (name === 'Thumb_Up' || name === 'Thumb_Down') {
-      const high = name === 'Thumb_Up';
-      if (window.CB && CB._cannonball_set_gear) CB._cannonball_set_gear(high ? 1 : 0);
-      this.gFired = true;
-      if (this.onShift) this.onShift(high);
-    }
+    if (this.gFired || this.gCount < 3 || name === 'None') return;
+    const high = name === 'Thumb_Up';
+    if (window.CB && CB._cannonball_set_gear) CB._cannonball_set_gear(high ? 1 : 0);
+    this.gFired = true;
+    if (this.onShift) this.onShift(high);
   },
+  runGestures(v) {
+    if (!this.gestures) { this.loadGestures(); return null; }
+    let res;
+    try { res = this.gestures.recognizeForVideo(v, performance.now()); } catch (e) { return null; }
+    this.handleGestures(res);
+    return res;
+  },
+  // Kept for tests and older callers: one gesture check from the recognizer.
+  checkGesture(v) { this.runGestures(v); },
 
-  // Raw steering signal from landmarks for the current mode.
-  measure(lm) {
+  // ---- Raw steering signals ----
+  measureFace(lm) {
     const w = this.video.videoWidth || 320, h = this.video.videoHeight || 240;
     const P = (i) => ({ x: lm[i].x * w, y: lm[i].y * h });
     if (this.settings().faceMode === 'turn') {
-      // nose tip position between the sides of the face: about -1..1
       const l = P(234), r = P(454), n = P(1);
       const mid = (l.x + r.x) / 2, half = Math.max(1, Math.abs(r.x - l.x) / 2);
       return (n.x - mid) / half;
     }
-    // roll: angle of the line between the outer eye corners, in degrees
     const a = P(33), b = P(263);
     return Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI;
+  },
+  // Angle (degrees) of the line between the two hands, like the rim of a wheel.
+  measureHands(hands) {
+    const w = this.video.videoWidth || 320, h = this.video.videoHeight || 240;
+    const pts = hands.map((lm) => ({ x: lm[9].x * w, y: lm[9].y * h })).sort((a, b) => a.x - b.x);
+    return Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x) * 180 / Math.PI;
   },
 
   start() {
@@ -125,25 +142,36 @@ const Face = {
     requestAnimationFrame(step);
   },
 
+  setSample(raw) {
+    this.seen = raw != null;
+    this.raw = raw;
+    if (this.onSample) this.onSample(raw);
+  },
+
   loop() {
     const v = this.video;
-    if (!v || !this.landmarker || v.readyState < 2 || v.currentTime === this.lastTime) return;
+    if (!v || v.readyState < 2 || v.currentTime === this.lastTime) return;
     this.lastTime = v.currentTime;
-    let res;
-    try { res = this.landmarker.detectForVideo(v, performance.now()); } catch (e) { return; }
-    const lm = res.faceLandmarks && res.faceLandmarks[0];
-    this.checkGesture(v);
-    if (!lm) {
-      if (this.seen) this.lostAt = performance.now();
-      this.seen = false; this.raw = null;
-      if (this.onSample) this.onSample(null);
+    this.frame++;
+
+    if (this.source === 'hands') {
+      const res = this.runGestures(v);
+      if (!res) return;
+      this.hands = res.landmarks || [];
+      this.setSample(this.hands.length >= 2 ? this.measureHands(this.hands.slice(0, 2)) : null);
       return;
     }
-    this.seen = true;
-    this.raw = this.measure(lm);
+
+    if (!this.landmarker) return;
+    let res;
+    try { res = this.landmarker.detectForVideo(v, performance.now()); } catch (e) { return; }
+    // gestures only for gear shifting here: ~10 checks a second keeps the phone cool
+    if (this.settings().faceGestureGears && this.frame % 3 === 0) this.runGestures(v);
+    const lm = res.faceLandmarks && res.faceLandmarks[0];
+    if (!lm) { this.setSample(null); return; }
     const fh = Math.hypot(lm[10].x - lm[152].x, lm[10].y - lm[152].y) || 1;
     this.mouth = Math.hypot(lm[13].x - lm[14].x, lm[13].y - lm[14].y) / fh;
-    if (this.onSample) this.onSample(this.raw);
+    this.setSample(this.measureFace(lm));
   },
 
   // Map a raw value through calibration to -1..1
@@ -155,30 +183,39 @@ const Face = {
       : (raw - c.centre) / (c.right - c.centre);
     if (!isFinite(v)) v = 0;
     v = Math.max(-1, Math.min(1, v));
-    const d = this.settings().faceDead;
+    const d = this.dead();
     return Math.abs(v) < d ? 0 : Math.sign(v) * (Math.abs(v) - d) / (1 - d);
   },
 };
 window.Face = Face;
 
+// A simple steering wheel drawing, rotated to show the current steering.
+const WHEEL_SVG = `<svg viewBox="-50 -50 100 100"><circle r="44" fill="none" stroke="currentColor" stroke-width="8"/>
+  <circle r="9" fill="currentColor"/><path d="M-40 4 L-9 2 M40 4 L9 2 M0 9 L0 42" stroke="currentColor" stroke-width="7" stroke-linecap="round"/>
+  <rect x="-4" y="-50" width="8" height="10" rx="2" fill="#ffcc33"/></svg>`;
+
 // ---------------------------------------------------------------------------------------------
-// Calibration screen
+// Calibration screen (shared by face and hands)
 // ---------------------------------------------------------------------------------------------
 const FaceCal = {
   open(onDone) {
     const s = Face.settings();
+    const hands = Face.source === 'hands';
     const root = document.getElementById('face-cal');
     if (root.classList.contains('hidden')) Controls.overlayPause();
     root.classList.remove('hidden');
     root.innerHTML = `
-      <div class="fc-cam"><div class="fc-frame"></div><div class="fc-face" id="fc-face">No face</div></div>
+      <div class="fc-cam"><canvas class="fc-dots"></canvas>${hands ? '' : '<div class="fc-frame"></div>'}
+        <div class="fc-face" id="fc-face">${hands ? 'No hands' : 'No face'}</div></div>
       <div class="fc-side">
-        <h2>Face steering setup</h2>
+        <h2>${hands ? 'Hand wheel setup' : 'Face steering setup'}</h2>
+        ${hands ? '<div class="fc-tip">Prop the phone up so the camera sees both hands, and hold them up as if gripping a wheel.</div>' : `
         <div class="fc-modes">
           <button data-mode="tilt">Tilt head</button>
           <button data-mode="turn">Turn head</button>
-        </div>
-        <div class="fc-step" id="fc-step">Loading face tracking…</div>
+        </div>`}
+        <div class="fc-step" id="fc-step">Loading ${hands ? 'hand' : 'face'} tracking…</div>
+        ${hands ? `<div class="fc-wheel" id="fc-wheel">${WHEEL_SVG}</div>` : ''}
         <div class="fc-meter"><div class="fc-bar" id="fc-bar"></div><div class="fc-mid"></div></div>
         <div class="fc-actions">
           <button id="fc-redo" class="secondary">Recalibrate</button>
@@ -188,18 +225,35 @@ const FaceCal = {
     const camBox = root.querySelector('.fc-cam');
     camBox.prepend(Face.video);
     Face.video.className = 'fc-video';
-    const step = root.querySelector('#fc-step'), bar = root.querySelector('#fc-bar'), faceTag = root.querySelector('#fc-face');
+    const dots = root.querySelector('.fc-dots');
+    const step = root.querySelector('#fc-step'), bar = root.querySelector('#fc-bar'), tag = root.querySelector('#fc-face');
+    const wheel = root.querySelector('#fc-wheel');
     const modeBtns = root.querySelectorAll('.fc-modes button');
     const markMode = () => modeBtns.forEach((b) => b.classList.toggle('on', b.dataset.mode === s.faceMode));
     markMode();
 
+    const drawHands = () => {
+      if (!hands) return;
+      const r = camBox.getBoundingClientRect();
+      dots.width = r.width; dots.height = r.height;
+      const g = dots.getContext('2d');
+      g.clearRect(0, 0, r.width, r.height);
+      const pts = (Face.hands || []).slice(0, 2).map((lm) => ({ x: (1 - lm[9].x) * r.width, y: lm[9].y * r.height }));
+      g.fillStyle = '#ffcc33'; g.strokeStyle = '#ffcc33'; g.lineWidth = 4;
+      if (pts.length === 2) { g.beginPath(); g.moveTo(pts[0].x, pts[0].y); g.lineTo(pts[1].x, pts[1].y); g.stroke(); }
+      for (const p of pts) { g.beginPath(); g.arc(p.x, p.y, 10, 0, Math.PI * 2); g.fill(); }
+    };
+
     let samples = [], collecting = false, token = 0;
     Face.onSample = (raw) => {
-      faceTag.textContent = raw == null ? 'No face' : 'Face found';
-      faceTag.classList.toggle('ok', raw != null);
+      const n = hands ? (Face.hands || []).length : (raw == null ? 0 : 1);
+      tag.textContent = hands ? (n >= 2 ? 'Both hands found' : n === 1 ? 'One hand: show both' : 'No hands') : (raw == null ? 'No face' : 'Face found');
+      tag.classList.toggle('ok', raw != null);
       if (raw != null && collecting) samples.push(raw);
       const v = Face.steerFrom(raw);
       bar.style.transform = `translateX(${v * 50}%)`;
+      if (wheel) wheel.style.transform = `rotate(${v * 90}deg)`;
+      drawHands();
     };
 
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -214,7 +268,11 @@ const FaceCal = {
       await wait(600);
       collecting = false;
       if (my !== token) throw new Error('cancelled');
-      if (samples.length < 3) { step.textContent = 'Couldn\'t see your face. Move into the light and try again.'; throw new Error('noface'); }
+      if (samples.length < 3) {
+        step.textContent = hands ? 'Couldn\'t see both hands. Move back a little, into the light, and try again.'
+                                 : 'Couldn\'t see your face. Move into the light and try again.';
+        throw new Error('nosample');
+      }
       samples.sort((a, b) => a - b);
       return samples[samples.length >> 1]; // median
     };
@@ -222,20 +280,31 @@ const FaceCal = {
     const run = async () => {
       const my = ++token;
       try {
-        await Face.load();
-        const word = s.faceMode === 'turn' ? 'Turn' : 'Tilt';
-        const centre = await capture('Look at the screen with your head straight.', my);
-        const left = await capture(`${word} your head to the <u>left</u> as far as is comfortable.`, my);
-        const right = await capture(`${word} your head to the <u>right</u> as far as is comfortable.`, my);
+        await Face.ready();
+        let prompts;
+        if (hands) {
+          prompts = ['Hold both hands up level, like gripping the top of a wheel.',
+                     'Turn your wheel <u>left</u> as far as is comfortable.',
+                     'Turn your wheel <u>right</u> as far as is comfortable.'];
+        } else {
+          const word = s.faceMode === 'turn' ? 'Turn' : 'Tilt';
+          prompts = ['Look at the screen with your head straight.',
+                     `${word} your head to the <u>left</u> as far as is comfortable.`,
+                     `${word} your head to the <u>right</u> as far as is comfortable.`];
+        }
+        const centre = await capture(prompts[0], my);
+        const left = await capture(prompts[1], my);
+        const right = await capture(prompts[2], my);
         if (Math.abs(left - centre) < 1e-3 || Math.abs(right - centre) < 1e-3 || Math.sign(left - centre) === Math.sign(right - centre)) {
-          step.textContent = 'Left and right looked the same. Tap Recalibrate and move a bit further.';
+          step.textContent = 'Left and right looked the same. Tap Recalibrate and turn a bit further.';
           return;
         }
         s[Face.calKey()] = { centre, left, right };
         Controls.save();
-        step.textContent = 'Done. The bar should follow your head. Tap Done to drive.';
+        step.textContent = hands ? 'Done. The wheel should follow your hands. Tap Done to drive.'
+                                 : 'Done. The bar should follow your head. Tap Done to drive.';
       } catch (e) {
-        if (e.message !== 'cancelled' && e.message !== 'noface') step.textContent = 'Face tracking failed to load: ' + e.message;
+        if (e.message !== 'cancelled' && e.message !== 'nosample') step.textContent = 'Tracking failed to load: ' + e.message;
       }
     };
 
@@ -252,68 +321,104 @@ const FaceCal = {
       if (onDone) onDone();
     });
     Face.start();
-    if (Face.cal()) { Face.load().then(() => { step.textContent = 'Already calibrated. The bar should follow your head. Tap Recalibrate to redo it.'; }); }
-    else run();
+    if (Face.cal()) {
+      Face.ready().then(() => { step.textContent = `Already calibrated. The ${hands ? 'wheel' : 'bar'} should follow your ${hands ? 'hands' : 'head'}. Tap Recalibrate to redo it.`; });
+    } else run();
   },
 };
 window.FaceCal = FaceCal;
 
 // ---------------------------------------------------------------------------------------------
-// The scheme
+// Schemes
 // ---------------------------------------------------------------------------------------------
-Controls.register({
-  id: 'face', name: 'Face tracking', analog: true,
-  denied: 'Camera access was not allowed. Allow the camera for this site and try again.',
-  async prepare() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return false;
-    return Face.startCamera();
-  },
-  attach(layer, ctl) {
-    const s = Face.settings();
-    const preview = el('div', 'face-preview' + (s.facePreview ? '' : ' hidden'), null, layer);
-    const lost = el('div', 'face-lost hidden', 'Face lost: look at the screen', layer);
-    holdButton(layer, 'small centre-btn', 'CALIBRATE', (d) => { if (d) openCal(); });
-    const gearTag = el('div', 'gear-tag', 'LOW', layer);
-    let flashT = 0;
-    Face.onShift = (high) => {
-      gearTag.textContent = (high ? '👍 HIGH' : '👎 LOW');
-      gearTag.classList.add('flash');
-      flashT = performance.now();
-    };
-    if (s.faceGestureGears) Face.loadGestures();
-    pedals(layer, ctl, { cls: 'split' });
+function cameraScheme(def) {
+  return Object.assign({
+    analog: true,
+    denied: 'Camera access was not allowed. Allow the camera for this site and try again.',
+    async prepare() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return false;
+      return Face.startCamera();
+    },
+    attach(layer, ctl) {
+      Face.source = def.source;
+      const s = Face.settings();
+      const preview = el('div', 'face-preview' + (s.facePreview ? '' : ' hidden'), null, layer);
+      const lost = el('div', 'face-lost hidden', def.lostText, layer);
+      holdButton(layer, 'small centre-btn', 'CALIBRATE', (d) => { if (d) openCal(); });
+      const gearTag = el('div', 'gear-tag', 'LOW', layer);
+      const wheel = def.wheel ? el('div', 'hud-wheel', null, layer) : null;
+      if (wheel) wheel.innerHTML = WHEEL_SVG;
+      let flashT = 0;
+      Face.onShift = (high) => {
+        gearTag.textContent = (high ? '👍 HIGH' : '👎 LOW');
+        gearTag.classList.add('flash');
+        flashT = performance.now();
+      };
+      if (s.faceGestureGears || def.source === 'hands') Face.loadGestures();
+      pedals(layer, ctl, { cls: 'split' });
 
-    const showPreview = () => { if (Face.video && s.facePreview) { Face.video.className = 'face-video'; preview.appendChild(Face.video); } };
-    const openCal = () => FaceCal.open(() => { showPreview(); Face.start(); });
+      const showPreview = () => { if (Face.video && s.facePreview) { Face.video.className = 'face-video'; preview.appendChild(Face.video); } };
+      const openCal = this._openCal = () => FaceCal.open(() => { showPreview(); Face.start(); });
 
-    this._tick = () => {
-      if (Controls.active !== this) return;
+      this._tick = () => {
+        if (Controls.active !== this) return;
+        requestAnimationFrame(this._tick);
+        const target = Face.seen ? Face.steerFrom(Face.raw) : 0;
+        const k = Math.min(0.95, def.source === 'hands' ? s.handSmooth : s.faceSmooth);
+        Face.smooth = Face.smooth * k + target * (1 - k);
+        ctl.state.steer = Face.smooth;
+        const gestureBrake = def.source === 'hands'
+          ? s.handPalmBrake && Face.palms
+          : s.faceMouthBrake && Face.seen && Face.mouth > 0.08;
+        ctl.state.brake = ctl.pedalBrake || gestureBrake ? 1 : 0;
+        if (wheel) {
+          wheel.style.transform = `translateX(-50%) rotate(${Face.smooth * 90}deg)`;
+          wheel.classList.toggle('braking', !!gestureBrake);
+        }
+        lost.classList.toggle('hidden', Face.seen || !Face.cal());
+        if (performance.now() - flashT > 900) {
+          gearTag.classList.remove('flash');
+          if (window.CB && CB._cannonball_get_gear) gearTag.textContent = CB._cannonball_get_gear() ? 'HIGH' : 'LOW';
+        }
+      };
       requestAnimationFrame(this._tick);
-      const target = Face.seen ? Face.steerFrom(Face.raw) : 0;
-      const k = Math.min(0.95, Face.settings().faceSmooth);
-      Face.smooth = Face.smooth * k + target * (1 - k);
-      ctl.state.steer = Face.smooth;
-      ctl.state.brake = ctl.pedalBrake || (Face.settings().faceMouthBrake && Face.seen && Face.mouth > 0.08) ? 1 : 0;
-      lost.classList.toggle('hidden', Face.seen || !Face.cal());
-      if (performance.now() - flashT > 900) {
-        gearTag.classList.remove('flash');
-        if (window.CB && CB._cannonball_get_gear) gearTag.textContent = CB._cannonball_get_gear() ? 'HIGH' : 'LOW';
-      }
-    };
-    requestAnimationFrame(this._tick);
 
-    if (!Face.cal()) openCal();
-    else { showPreview(); Face.load().then(() => { Face.start(); }); }
+      if (!Face.cal()) openCal();
+      else { showPreview(); Face.ready().then(() => Face.start()); }
+    },
+    detach() { Face.stopCamera(); Face.onSample = null; Face.onShift = null; },
+  }, def.scheme);
+}
+
+Controls.register(cameraScheme({
+  source: 'face', lostText: 'Face lost: look at the screen',
+  scheme: {
+    id: 'face', name: 'Face tracking',
+    options(p) {
+      const b = el('button', 'secondary', 'Calibrate face steering', p);
+      b.addEventListener('click', () => { toggleSettings(false, true); if (this._openCal) this._openCal(); });
+      slider(p, 'Dead zone', 'faceDead', 0, 0.3, 0.01, (v) => Math.round(v * 100) + '%');
+      slider(p, 'Smoothing', 'faceSmooth', 0, 0.9, 0.05, (v) => Math.round(v * 100) + '%');
+      checkbox(p, 'Open mouth to brake', 'faceMouthBrake');
+      checkbox(p, 'Show camera preview', 'facePreview');
+      checkbox(p, 'Thumbs up / down to change gear', 'faceGestureGears');
+    },
   },
-  detach() { Face.stopCamera(); Face.onSample = null; Face.onShift = null; },
-  options(p) {
-    const b = el('button', 'secondary', 'Calibrate face steering', p);
-    b.addEventListener('click', () => { toggleSettings(false); if (this._openCal) this._openCal(); });
-    slider(p, 'Dead zone', 'faceDead', 0, 0.3, 0.01, (v) => Math.round(v * 100) + '%');
-    slider(p, 'Smoothing', 'faceSmooth', 0, 0.9, 0.05, (v) => Math.round(v * 100) + '%');
-    checkbox(p, 'Open mouth to brake', 'faceMouthBrake');
-    checkbox(p, 'Show camera preview', 'facePreview');
-    checkbox(p, 'Thumbs up / down to change gear', 'faceGestureGears');
-    const note = el('small', null, 'Hold a thumbs up for HIGH gear, thumbs down for LOW, in view of the camera.', p);
+}));
+
+Controls.register(cameraScheme({
+  source: 'hands', wheel: true, lostText: 'Show both hands to the camera',
+  scheme: {
+    id: 'hands', name: 'Hand wheel',
+    options(p) {
+      const b = el('button', 'secondary', 'Calibrate hand wheel', p);
+      b.addEventListener('click', () => { toggleSettings(false, true); if (this._openCal) this._openCal(); });
+      slider(p, 'Dead zone', 'handDead', 0, 0.3, 0.01, (v) => Math.round(v * 100) + '%');
+      slider(p, 'Smoothing', 'handSmooth', 0, 0.9, 0.05, (v) => Math.round(v * 100) + '%');
+      checkbox(p, 'Both palms open to brake', 'handPalmBrake');
+      checkbox(p, 'Show camera preview', 'facePreview');
+      checkbox(p, 'Thumbs up / down to change gear', 'faceGestureGears');
+      el('small', null, 'Tip: turn on Auto accelerate, since both hands are on the wheel.', p);
+    },
   },
-});
+}));

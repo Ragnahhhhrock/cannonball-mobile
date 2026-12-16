@@ -96,6 +96,13 @@
     align-items: center; justify-content: center; gap: 14px; pointer-events: auto; }
   #pause h1 { font-size: 34px; letter-spacing: 4px; }
   #pause .row { display: flex; gap: 10px; }
+  .hud-wheel { position: absolute; left: 50%; bottom: 64px; width: 84px; height: 84px; color: rgba(255,255,255,.55);
+    transform: translateX(-50%); transform-origin: 50% 50%; filter: drop-shadow(0 2px 4px rgba(0,0,0,.6)); }
+  .hud-wheel.braking { color: #ff5555; }
+  .hud-wheel svg, .fc-wheel svg { width: 100%; height: 100%; display: block; }
+  .fc-dots { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; }
+  .fc-tip { font-size: 13px; color: #aaa; line-height: 1.35; }
+  .fc-wheel { width: 80px; height: 80px; align-self: center; color: #eee; transition: transform .05s linear; }
   #face-cal { position: fixed; inset: 0; z-index: 30; background: #000; display: flex; align-items: center; justify-content: center;
     gap: 24px; padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
   @media (orientation: portrait) { #face-cal { flex-direction: column; } }
