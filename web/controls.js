@@ -114,7 +114,7 @@ function holdButton(parent, cls, label, onChange) {
 function pedals(layer, ctl, opts = {}) {
   const wrap = el('div', 'pedals ' + (opts.cls || ''), null, layer);
   holdButton(wrap, 'brake', 'BRAKE', (d) => { ctl.pedalBrake = d; ctl.state.brake = d ? 1 : 0; });
-  holdButton(wrap, 'gas', 'GAS', (d) => { ctl.state.accel = d ? 1 : 0; });
+  holdButton(wrap, 'gas', 'GAS', (d) => { ctl.pedalGas = d; ctl.state.accel = d ? 1 : 0; });
   holdButton(wrap, 'gear', 'GEAR', (d) => { if (d) ctl.tap(BTN.GEAR); });
   return wrap;
 }

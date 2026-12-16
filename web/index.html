@@ -107,6 +107,12 @@
   #cam-park { position: fixed; left: 0; top: 0; width: 2px; height: 2px; opacity: 0.01; overflow: hidden; pointer-events: none; z-index: -1; }
   #cam-park video { width: 2px; height: 2px; }
   .fc-info { font-size: 11px; color: #888; }
+  .hf-gas { position: absolute; right: max(18px, env(safe-area-inset-right)); bottom: 60px; width: 22px; height: 150px;
+    border-radius: 11px; background: rgba(0,0,0,.45); border: 2px solid rgba(255,255,255,.35); }
+  .hf-gas-fill { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: #3ddc84; border-radius: 9px; }
+  .hf-gas-label { position: absolute; left: 50%; bottom: -18px; transform: translateX(-50%); font-size: 11px; font-weight: 700; }
+  .hf-brake { position: absolute; left: max(18px, env(safe-area-inset-left)); bottom: 70px; padding: 10px 16px; border-radius: 12px;
+    background: #d33; font-weight: 800; letter-spacing: 1px; }
   #face-cal { position: fixed; inset: 0; z-index: 30; background: #000; display: flex; align-items: center; justify-content: center;
     gap: 24px; padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
   @media (orientation: portrait) { #face-cal { flex-direction: column; } }

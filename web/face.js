@@ -9,10 +9,11 @@
 'use strict';
 
 const Face = {
-  source: 'face',           // 'face' or 'hands', set by the active scheme
+  source: 'face',           // 'face', 'hands' or 'handsfree', set by the active scheme
   video: null, stream: null, landmarker: null, loading: null, gestures: null, gLoading: null,
   running: false, looping: false, lastTime: -1, frame: 0,
   raw: null, seen: false, mouth: 0, palms: false, hands: [], smooth: 0,
+  handSize: null, faceSeen: false, pitch: null, pitchBase: null, nodArmed: true, nodT: 0,
   onSample: null, onShift: null,
 
   settings() {
@@ -26,11 +27,19 @@ const Face = {
     s.handDead ??= 0.06;
     s.handSmooth ??= 0.35;
     s.handPalmBrake ??= true;
+    // hands-free
+    s.hfGasDead ??= 0.1;          // ignore small pushes (fraction of full gas)
+    s.hfMouth ??= 0.09;           // mouth opening (fraction of face height) that brakes
+    s.hfNod ??= 0.05;             // how far a nod must move to shift gear
+    s.hfNodGears ??= true;
+    s.hfPedals ??= false;         // also show touch pedals
     return s;
   },
-  calKey() { return this.source === 'hands' ? 'handCal' : 'faceCal_' + this.settings().faceMode; },
+  usesHands() { return this.source === 'hands' || this.source === 'handsfree'; },
+  calKey() { return this.usesHands() ? 'handCal' : 'faceCal_' + this.settings().faceMode; },
+  calOk() { return !!this.cal() && (this.source !== 'handsfree' || !!this.settings().gasCal); },
   cal() { return this.settings()[this.calKey()]; },
-  dead() { return this.source === 'hands' ? this.settings().handDead : this.settings().faceDead; },
+  dead() { return this.usesHands() ? this.settings().handDead : this.settings().faceDead; },
 
   async startCamera() {
     if (this.stream) return true;
@@ -65,7 +74,7 @@ const Face = {
   status() {
     const v = this.video;
     const cam = !v ? 'off' : v.videoWidth ? `${v.videoWidth}×${v.videoHeight}${v.paused ? ' (paused)' : ''}` : `starting (${v.readyState})`;
-    const model = this.source === 'hands' ? (this.gestures ? 'ready' : this.gLoading ? 'loading…' : 'not loaded')
+    const model = this.usesHands() ? (this.gestures ? 'ready' : this.gLoading ? 'loading…' : 'not loaded')
                                           : (this.landmarker ? 'ready' : this.loading ? 'loading…' : 'not loaded');
     return `Camera: ${cam} · Tracking: ${model}${this.lastError ? ' · ' + this.lastError : ''}`;
   },
@@ -112,7 +121,11 @@ const Face = {
     this.gLoading.catch((e) => { console.warn('gestures', e); this.lastError = 'hands: ' + (e && e.message || e); this.gLoading = null; });
     return this.gLoading;
   },
-  ready() { return this.source === 'hands' ? this.loadGestures() : this.load(); },
+  ready() {
+    if (this.source === 'hands') return this.loadGestures();
+    if (this.source === 'handsfree') return Promise.all([this.loadGestures(), this.load()]);
+    return this.load();
+  },
 
   // ---- Gestures: thumbs up / down shift gear once held for a few checks ----
   gLast: null, gCount: 0, gFired: false,
@@ -157,6 +170,48 @@ const Face = {
     return Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x) * 180 / Math.PI;
   },
 
+  // Average hand size (wrist to middle knuckle) as a fraction of frame height: bigger = closer.
+  measureHandSize(hands) {
+    const w = this.video.videoWidth || 320, h = this.video.videoHeight || 240;
+    let t = 0;
+    for (const lm of hands) t += Math.hypot((lm[0].x - lm[9].x) * w, (lm[0].y - lm[9].y) * h) / h;
+    return t / hands.length;
+  },
+
+  // Head pitch proxy: nose tip height relative to the eyes, over face height. Nod down = bigger.
+  measurePitch(lm) {
+    const eyes = (lm[33].y + lm[263].y) / 2;
+    const fh = Math.abs(lm[152].y - lm[10].y) || 1;
+    return (lm[1].y - eyes) / fh;
+  },
+
+  // A quick nod away from the resting head position shifts gear once; it re-arms on return.
+  checkNod(p) {
+    const s = this.settings();
+    if (this.pitchBase == null) this.pitchBase = p;
+    const d = p - this.pitchBase, thr = s.hfNod;
+    if (Math.abs(d) < thr * 0.5) {
+      this.pitchBase += (p - this.pitchBase) * 0.03; // follow slow posture changes
+      this.nodArmed = true;
+      return;
+    }
+    if (!s.hfNodGears || !this.nodArmed || Math.abs(d) < thr || performance.now() - this.nodT < 600) return;
+    this.nodArmed = false; this.nodT = performance.now();
+    const high = d < 0; // nose moves up toward the eyes when you nod up
+    if (window.CB && CB._cannonball_set_gear) CB._cannonball_set_gear(high ? 1 : 0);
+    if (this.onShift) this.onShift(high, 'nod');
+  },
+
+  // Gas 0..1 from hand size through the rest/full calibration.
+  gasFrom(size) {
+    const c = this.settings().gasCal;
+    if (!c || size == null) return 0;
+    let v = (size - c.rest) / (c.full - c.rest);
+    v = Math.max(0, Math.min(1, v));
+    const d = this.settings().hfGasDead;
+    return v < d ? 0 : (v - d) / (1 - d);
+  },
+
   start() {
     this.running = true;
     if (this.looping) return;
@@ -178,11 +233,26 @@ const Face = {
     this.lastTime = v.currentTime;
     this.frame++;
 
-    if (this.source === 'hands') {
+    if (this.usesHands()) {
+      // hands-free: face every other frame (mouth + nod) to keep the phone cool
+      if (this.source === 'handsfree' && this.landmarker && this.frame % 2 === 0) {
+        let fr = null;
+        try { fr = this.landmarker.detectForVideo(v, performance.now()); } catch (e) { this.lastError = 'face: ' + e.message; }
+        const lm = fr && fr.faceLandmarks && fr.faceLandmarks[0];
+        this.faceSeen = !!lm;
+        if (lm) {
+          const fh = Math.hypot(lm[10].x - lm[152].x, lm[10].y - lm[152].y) || 1;
+          this.mouth = Math.hypot(lm[13].x - lm[14].x, lm[13].y - lm[14].y) / fh;
+          this.pitch = this.measurePitch(lm);
+          this.checkNod(this.pitch);
+        }
+      }
       const res = this.runGestures(v);
       if (!res) return;
       this.hands = res.landmarks || [];
-      this.setSample(this.hands.length >= 2 ? this.measureHands(this.hands.slice(0, 2)) : null);
+      const two = this.hands.length >= 2 ? this.hands.slice(0, 2) : null;
+      this.handSize = two ? this.measureHandSize(two) : null;
+      this.setSample(two ? this.measureHands(two) : null);
       return;
     }
 
@@ -224,7 +294,8 @@ const WHEEL_SVG = `<svg viewBox="-50 -50 100 100"><circle r="44" fill="none" str
 const FaceCal = {
   open(onDone) {
     const s = Face.settings();
-    const hands = Face.source === 'hands';
+    const hands = Face.usesHands();
+    const hf = Face.source === 'handsfree';
     const root = document.getElementById('face-cal');
     if (root.classList.contains('hidden')) Controls.overlayPause();
     root.classList.remove('hidden');
@@ -232,7 +303,7 @@ const FaceCal = {
       <div class="fc-cam"><canvas class="fc-dots"></canvas>${hands ? '' : '<div class="fc-frame"></div>'}
         <div class="fc-face" id="fc-face">${hands ? 'No hands' : 'No face'}</div></div>
       <div class="fc-side">
-        <h2>${hands ? 'Hand wheel setup' : 'Face steering setup'}</h2>
+        <h2>${hf ? 'Hands-free setup' : hands ? 'Hand wheel setup' : 'Face steering setup'}</h2>
         ${hands ? '<div class="fc-tip">Prop the phone up so the camera sees both hands, and hold them up as if gripping a wheel.</div>' : `
         <div class="fc-modes">
           <button data-mode="tilt">Tilt head</button>
@@ -269,12 +340,12 @@ const FaceCal = {
       for (const p of pts) { g.beginPath(); g.arc(p.x, p.y, 10, 0, Math.PI * 2); g.fill(); }
     };
 
-    let samples = [], collecting = false, token = 0;
+    let samples = [], collecting = null, token = 0;
     Face.onSample = (raw) => {
       const n = hands ? (Face.hands || []).length : (raw == null ? 0 : 1);
       tag.textContent = hands ? (n >= 2 ? 'Both hands found' : n === 1 ? 'One hand: show both' : 'No hands') : (raw == null ? 'No face' : 'Face found');
       tag.classList.toggle('ok', raw != null);
-      if (raw != null && collecting) samples.push(raw);
+      if (raw != null && collecting) { const x = collecting(); if (x != null) samples.push(x); }
       const v = Face.steerFrom(raw);
       bar.style.transform = `translateX(${v * 50}%)`;
       if (wheel) wheel.style.transform = `rotate(${v * 90}deg)`;
@@ -282,16 +353,16 @@ const FaceCal = {
     };
 
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    const capture = async (text, my) => {
+    const capture = async (text, my, getter = () => Face.raw) => {
       for (let n = 3; n > 0; n--) {
         if (my !== token) throw new Error('cancelled');
         step.innerHTML = `${text}<b>${n}</b>`;
         await wait(700);
       }
-      samples = []; collecting = true;
+      samples = []; collecting = getter;
       step.innerHTML = `${text}<b>hold…</b>`;
       await wait(600);
-      collecting = false;
+      collecting = null;
       if (my !== token) throw new Error('cancelled');
       if (samples.length < 3) {
         step.textContent = hands ? 'Couldn\'t see both hands. Move back a little, into the light, and try again.'
@@ -317,16 +388,34 @@ const FaceCal = {
                      `${word} your head to the <u>left</u> as far as is comfortable.`,
                      `${word} your head to the <u>right</u> as far as is comfortable.`];
         }
+        let rest = null;
+        if (hf) prompts[0] = 'Hold both hands up level at a relaxed distance, like gripping a wheel.';
         const centre = await capture(prompts[0], my);
+        if (hf) {
+          // resting hand size = no gas; sample it while the hands are still at the centre position
+          const sizes = [];
+          for (let i = 0; i < 8; i++) { if (Face.handSize != null) sizes.push(Face.handSize); await wait(50); }
+          sizes.sort((a, b) => a - b);
+          rest = sizes.length ? sizes[sizes.length >> 1] : null;
+        }
         const left = await capture(prompts[1], my);
         const right = await capture(prompts[2], my);
         if (Math.abs(left - centre) < 1e-3 || Math.abs(right - centre) < 1e-3 || Math.sign(left - centre) === Math.sign(right - centre)) {
           step.textContent = 'Left and right looked the same. Tap Recalibrate and turn a bit further.';
           return;
         }
+        if (hf) {
+          const full = await capture('Now push both hands toward the camera, like pressing the gas. That is <u>full gas</u>.', my, () => Face.handSize);
+          if (rest == null || full - rest < 0.03) {
+            step.textContent = 'Couldn\'t see your hands get closer. Tap Recalibrate and push them further toward the phone.';
+            return;
+          }
+          s.gasCal = { rest, full };
+        }
         s[Face.calKey()] = { centre, left, right };
         Controls.save();
-        step.textContent = hands ? 'Done. The wheel should follow your hands. Tap Done to drive.'
+        step.textContent = hf ? 'Done. Steer with your hands, push toward the camera for gas, open your mouth to brake, nod up or down to change gear.'
+                         : hands ? 'Done. The wheel should follow your hands. Tap Done to drive.'
                                  : 'Done. The bar should follow your head. Tap Done to drive.';
       } catch (e) {
         if (e.message !== 'cancelled' && e.message !== 'nosample') step.textContent = 'Tracking failed to load: ' + e.message;
@@ -347,7 +436,7 @@ const FaceCal = {
       if (onDone) onDone();
     });
     Face.start();
-    if (Face.cal()) {
+    if (Face.calOk()) {
       Face.ready().then(() => { step.textContent = `Already calibrated. The ${hands ? 'wheel' : 'bar'} should follow your ${hands ? 'hands' : 'head'}. Tap Recalibrate to redo it.`; });
     } else run();
   },
@@ -367,6 +456,7 @@ function cameraScheme(def) {
     },
     attach(layer, ctl) {
       Face.source = def.source;
+      Face.pitchBase = null;
       const s = Face.settings();
       const preview = el('div', 'face-preview' + (s.facePreview ? '' : ' hidden'), null, layer);
       const lost = el('div', 'face-lost hidden', def.lostText, layer);
@@ -375,13 +465,21 @@ function cameraScheme(def) {
       const wheel = def.wheel ? el('div', 'hud-wheel', null, layer) : null;
       if (wheel) wheel.innerHTML = WHEEL_SVG;
       let flashT = 0;
-      Face.onShift = (high) => {
-        gearTag.textContent = (high ? '👍 HIGH' : '👎 LOW');
+      Face.onShift = (high, how) => {
+        gearTag.textContent = how === 'nod' ? (high ? '⬆ HIGH' : '⬇ LOW') : (high ? '👍 HIGH' : '👎 LOW');
         gearTag.classList.add('flash');
         flashT = performance.now();
       };
-      if (s.faceGestureGears || def.source === 'hands') Face.loadGestures();
-      pedals(layer, ctl, { cls: 'split' });
+      if (s.faceGestureGears || def.source !== 'face') Face.loadGestures();
+      const hf = def.source === 'handsfree';
+      if (!hf || s.hfPedals) pedals(layer, ctl, { cls: 'split' });
+      let gasMeter = null, gasFill = null, brakeTag = null;
+      if (hf) {
+        gasMeter = el('div', 'hf-gas', null, layer);
+        gasFill = el('div', 'hf-gas-fill', null, gasMeter);
+        el('div', 'hf-gas-label', 'GAS', gasMeter);
+        brakeTag = el('div', 'hf-brake hidden', 'BRAKE', layer);
+      }
 
       const showPreview = () => { if (Face.video && s.facePreview) Face.attachVideo(preview, 'face-video'); };
       const openCal = this._openCal = () => FaceCal.open(() => { showPreview(); Face.start(); });
@@ -390,18 +488,24 @@ function cameraScheme(def) {
         if (Controls.active !== this) return;
         requestAnimationFrame(this._tick);
         const target = Face.seen ? Face.steerFrom(Face.raw) : 0;
-        const k = Math.min(0.95, def.source === 'hands' ? s.handSmooth : s.faceSmooth);
+        const k = Math.min(0.95, def.source !== 'face' ? s.handSmooth : s.faceSmooth);
         Face.smooth = Face.smooth * k + target * (1 - k);
         ctl.state.steer = Face.smooth;
-        const gestureBrake = def.source === 'hands'
-          ? s.handPalmBrake && Face.palms
+        const gestureBrake = hf ? (Face.faceSeen && Face.mouth > s.hfMouth) || (s.handPalmBrake && Face.palms)
+          : def.source === 'hands' ? s.handPalmBrake && Face.palms
           : s.faceMouthBrake && Face.seen && Face.mouth > 0.08;
         ctl.state.brake = ctl.pedalBrake || gestureBrake ? 1 : 0;
+        if (hf) {
+          const gas = gestureBrake ? 0 : Face.gasFrom(Face.handSize);
+          ctl.state.accel = Math.max(gas, ctl.pedalGas ? 1 : 0);
+          gasFill.style.height = Math.round(gas * 100) + '%';
+          brakeTag.classList.toggle('hidden', !gestureBrake);
+        }
         if (wheel) {
           wheel.style.transform = `translateX(-50%) rotate(${Face.smooth * 90}deg)`;
           wheel.classList.toggle('braking', !!gestureBrake);
         }
-        lost.classList.toggle('hidden', Face.seen || !Face.cal());
+        lost.classList.toggle('hidden', Face.seen || !Face.calOk());
         if (performance.now() - flashT > 900) {
           gearTag.classList.remove('flash');
           if (window.CB && CB._cannonball_get_gear) gearTag.textContent = CB._cannonball_get_gear() ? 'HIGH' : 'LOW';
@@ -409,7 +513,7 @@ function cameraScheme(def) {
       };
       requestAnimationFrame(this._tick);
 
-      if (!Face.cal()) openCal();
+      if (!Face.calOk()) openCal();
       else { showPreview(); Face.ready().then(() => Face.start()); }
     },
     detach() { Face.stopCamera(); Face.onSample = null; Face.onShift = null; },
@@ -445,6 +549,27 @@ Controls.register(cameraScheme({
       checkbox(p, 'Show camera preview', 'facePreview');
       checkbox(p, 'Thumbs up / down to change gear', 'faceGestureGears');
       el('small', null, 'Tip: turn on Auto accelerate, since both hands are on the wheel.', p);
+    },
+  },
+}));
+
+Controls.register(cameraScheme({
+  source: 'handsfree', wheel: true, lostText: 'Show both hands to the camera',
+  scheme: {
+    id: 'handsfree', name: 'Hands-free',
+    options(p) {
+      const b = el('button', 'secondary', 'Calibrate hands-free', p);
+      b.addEventListener('click', () => { toggleSettings(false, true); if (this._openCal) this._openCal(); });
+      slider(p, 'Steering dead zone', 'handDead', 0, 0.3, 0.01, (v) => Math.round(v * 100) + '%');
+      slider(p, 'Steering smoothing', 'handSmooth', 0, 0.9, 0.05, (v) => Math.round(v * 100) + '%');
+      slider(p, 'Gas dead zone', 'hfGasDead', 0, 0.4, 0.01, (v) => Math.round(v * 100) + '%');
+      slider(p, 'Brake: mouth opening', 'hfMouth', 0.04, 0.2, 0.005, (v) => (v < 0.07 ? 'small ' : v > 0.12 ? 'wide ' : '') + Math.round(v * 100));
+      slider(p, 'Gear: nod size', 'hfNod', 0.02, 0.12, 0.005, (v) => (v < 0.04 ? 'small ' : v > 0.08 ? 'big ' : '') + Math.round(v * 100));
+      checkbox(p, 'Nod up / down to change gear', 'hfNodGears');
+      checkbox(p, 'Both palms open also brakes', 'handPalmBrake');
+      checkbox(p, 'Also show touch pedals', 'hfPedals');
+      checkbox(p, 'Show camera preview', 'facePreview');
+      el('small', null, 'Steer with your hands, push them toward the camera for gas, open your mouth to brake, nod up for HIGH and down for LOW.', p);
     },
   },
 }));
