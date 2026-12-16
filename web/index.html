@@ -90,6 +90,12 @@
   .gear-tag { position: absolute; right: max(150px, env(safe-area-inset-right)); bottom: 20px; padding: 6px 12px; border-radius: 10px;
     background: rgba(0,0,0,.55); font-weight: 700; font-size: 15px; letter-spacing: 1px; transition: transform .15s; }
   .gear-tag.flash { background: #ffcc33; color: #000; transform: scale(1.25); }
+  .top-group { display: flex; gap: 8px; }
+  .pause-btn { letter-spacing: -2px; }
+  #pause { position: absolute; inset: 0; z-index: 8; background: rgba(0,0,0,.6); display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px; pointer-events: auto; }
+  #pause h1 { font-size: 34px; letter-spacing: 4px; }
+  #pause .row { display: flex; gap: 10px; }
   #face-cal { position: fixed; inset: 0; z-index: 30; background: #000; display: flex; align-items: center; justify-content: center;
     gap: 24px; padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
   @media (orientation: portrait) { #face-cal { flex-direction: column; } }
@@ -134,6 +140,14 @@
   <div id="portrait-tip">For a bigger view, turn off rotation lock in Control Centre and turn the phone sideways.</div>
   <div id="menunav"></div>
   <div id="topbar"></div>
+  <div id="pause" class="hidden">
+    <h1>PAUSED</h1>
+    <button id="pause-resume">Resume</button>
+    <div class="row">
+      <button id="pause-controls" class="secondary">Controls</button>
+      <button id="pause-menu" class="secondary">Quit to menu</button>
+    </div>
+  </div>
   <div id="settings" class="hidden">
     <h1 style="font-size:20px">Controls</h1>
     <div id="scheme-list"></div>
@@ -167,7 +181,7 @@
     <button id="clear-btn" class="secondary">Forget ROMs</button>
     <br>
     <small id="tip">Best played sideways. For full screen, use Share then Add to Home Screen.</small>
-    <small>Keyboard: arrows steer, Z accelerate, X brake, Space gear, 5 coin, 1 start, F5 menu</small>
+    <small>Keyboard: arrows steer, Z accelerate, X brake, Space gear, 1 start, P pause, F5 menu</small>
   </div>
 
   <div id="status"></div>

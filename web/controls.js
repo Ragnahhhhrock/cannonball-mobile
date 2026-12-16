@@ -34,6 +34,13 @@ const Controls = {
     this.hold(btn, true);
     setTimeout(() => this.hold(btn, false), ms);
   },
+  // ---- Pause ----
+  isPaused() { return !!(window.CB && CB._cannonball_get_paused && CB._cannonball_get_paused()); },
+  setPaused(p) { if (window.CB && CB._cannonball_set_paused) CB._cannonball_set_paused(p ? 1 : 0); },
+  // Pause while an overlay (settings, calibration) is open; resume afterwards only if we paused it.
+  overlayPause() { this._autoPaused = !this.isPaused(); if (this._autoPaused) this.setPaused(true); },
+  overlayResume() { if (this._autoPaused) this.setPaused(false); this._autoPaused = false; },
+
   hold(btn, down) { if (window.CB && CB._cannonball_set_button) CB._cannonball_set_button(btn, down ? 1 : 0); },
 
   async use(id) {
@@ -64,6 +71,9 @@ const Controls = {
       if (!window.CB || !CB._cannonball_get_state) return;
       const gs = CB._cannonball_get_state();
       document.body.dataset.gs = gs === STATE_MENU ? 'menu' : gs === STATE_GAME ? 'game' : 'other';
+      const settingsOpen = !document.getElementById('settings').classList.contains('hidden') ||
+                           !document.getElementById('face-cal').classList.contains('hidden');
+      document.getElementById('pause').classList.toggle('hidden', !this.isPaused() || settingsOpen);
       const s = this.state, analog = this.active && this.active.analog;
       let steer = s.steer * (this.settings.invert ? -1 : 1);
       let accel = s.accel;
@@ -114,7 +124,9 @@ function pedals(layer, ctl, opts = {}) {
 // ---------------------------------------------------------------------------------------------
 function buildCommon() {
   const top = document.getElementById('topbar');
-  holdButton(top, 'small', '⚙', (d) => { if (d) toggleSettings(true); });
+  const left = el('div', 'top-group', null, top);
+  holdButton(left, 'small', '⚙', (d) => { if (d) toggleSettings(true); });
+  holdButton(left, 'small pause-btn', '❚❚', (d) => { if (d) Controls.setPaused(!Controls.isPaused()); });
   holdButton(top, 'small start', 'START', (d) => Controls.hold(BTN.START, d));
 
   const nav = document.getElementById('menunav');
@@ -123,11 +135,25 @@ function buildCommon() {
   holdButton(nav, 'nav ok', 'SELECT', (d) => Controls.hold(BTN.START, d));
 
   document.getElementById('settings-close').addEventListener('click', () => toggleSettings(false));
-  document.getElementById('settings-menu').addEventListener('click', () => { toggleSettings(false); Controls.tap(BTN.MENU, 150); });
+  const toMenu = () => { Controls._autoPaused = false; Controls.setPaused(false); Controls.tap(BTN.MENU, 150); };
+  document.getElementById('settings-menu').addEventListener('click', () => { toggleSettings(false); toMenu(); });
+
+  // Pause screen
+  document.getElementById('pause-resume').addEventListener('click', () => Controls.setPaused(false));
+  document.getElementById('pause-controls').addEventListener('click', () => { Controls._autoPaused = false; toggleSettings(true, true); });
+  document.getElementById('pause-menu').addEventListener('click', toMenu);
+  // Keyboard: P or Esc toggles pause
+  document.addEventListener('keydown', (e) => {
+    if ((e.key === 'p' || e.key === 'P' || e.key === 'Escape') && !e.repeat) Controls.setPaused(!Controls.isPaused());
+  });
 }
 
-function toggleSettings(on) {
-  document.getElementById('settings').classList.toggle('hidden', !on);
+function toggleSettings(on, keepPause) {
+  const box = document.getElementById('settings');
+  const wasOpen = !box.classList.contains('hidden');
+  box.classList.toggle('hidden', !on);
+  if (on && !wasOpen && !keepPause) Controls.overlayPause();
+  if (!on && wasOpen) Controls.overlayResume();
   if (on) renderSettings();
 }
 

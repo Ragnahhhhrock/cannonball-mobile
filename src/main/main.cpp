@@ -285,6 +285,21 @@ extern "C" EMSCRIPTEN_KEEPALIVE int cannonball_get_gear()
     return oinputs.gear ? 1 : 0;
 }
 
+// Pause / resume the race (and its sound). Only applies during gameplay.
+extern "C" EMSCRIPTEN_KEEPALIVE void cannonball_set_paused(int paused)
+{
+    bool p = paused != 0;
+    if (state != STATE_GAME) p = false;
+    if (p == pause_engine) return;
+    pause_engine = p;
+    if (p) audio.pause_audio(); else audio.resume_audio();
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE int cannonball_get_paused()
+{
+    return pause_engine ? 1 : 0;
+}
+
 extern "C" EMSCRIPTEN_KEEPALIVE int cannonball_get_state()
 {
     return state;

@@ -168,6 +168,7 @@ const FaceCal = {
   open(onDone) {
     const s = Face.settings();
     const root = document.getElementById('face-cal');
+    if (root.classList.contains('hidden')) Controls.overlayPause();
     root.classList.remove('hidden');
     root.innerHTML = `
       <div class="fc-cam"><div class="fc-frame"></div><div class="fc-face" id="fc-face">No face</div></div>
@@ -247,6 +248,7 @@ const FaceCal = {
       Face.onSample = null;
       root.classList.add('hidden');
       root.innerHTML = '';
+      Controls.overlayResume();
       if (onDone) onDone();
     });
     Face.start();

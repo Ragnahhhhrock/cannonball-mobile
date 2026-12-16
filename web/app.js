@@ -152,8 +152,10 @@ document.addEventListener('visibilitychange', () => {
   if (!started) return;
   if (document.hidden) {
     syncFS(false);
-    CB._cannonball_pause_audio(1);
-  } else {
+    // Pause the race when you switch apps; you come back to the pause screen.
+    if (CB._cannonball_get_state() === 4) CB._cannonball_set_paused(1);
+    else CB._cannonball_pause_audio(1);
+  } else if (!CB._cannonball_get_paused()) {
     CB._cannonball_pause_audio(0);
   }
 });
