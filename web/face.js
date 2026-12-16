@@ -17,6 +17,7 @@ const Face = {
     s.faceSmooth ??= 0.5;         // 0 = raw, higher = smoother but slower
     s.faceMouthBrake ??= false;
     s.facePreview ??= true;
+    s.faceGestureGears ??= true;  // thumbs up = high gear, thumbs down = low gear
     return s;
   },
   calKey() { return 'faceCal_' + this.settings().faceMode; },
@@ -63,6 +64,44 @@ const Face = {
     return this.loading;
   },
 
+  // Hand gesture recognizer, loaded only when gesture gear shifting is on.
+  loadGestures() {
+    if (this.gLoading) return this.gLoading;
+    this.gLoading = (async () => {
+      const { FilesetResolver, GestureRecognizer } = await import('./mediapipe/vision_bundle.mjs');
+      const fileset = await FilesetResolver.forVisionTasks('./mediapipe/wasm');
+      const opts = (delegate) => ({
+        baseOptions: { modelAssetPath: './mediapipe/gesture_recognizer.task', delegate },
+        runningMode: 'VIDEO', numHands: 1,
+        minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
+      });
+      try { this.gestures = await GestureRecognizer.createFromOptions(fileset, opts('GPU')); }
+      catch (e) { console.warn('GPU delegate failed for gestures, using CPU', e); this.gestures = await GestureRecognizer.createFromOptions(fileset, opts('CPU')); }
+    })();
+    this.gLoading.catch((e) => { console.warn('gestures', e); this.gLoading = null; });
+    return this.gLoading;
+  },
+
+  // Thumbs up / down shift gear once the same gesture is held for a few frames.
+  gFrame: 0, gLast: null, gCount: 0, gFired: false, onShift: null,
+  checkGesture(v) {
+    if (!this.settings().faceGestureGears) return;
+    if (!this.gestures) { this.loadGestures(); return; }
+    if (++this.gFrame % 3) return; // ~10 checks a second is plenty and keeps the phone cool
+    let res;
+    try { res = this.gestures.recognizeForVideo(v, performance.now()); } catch (e) { return; }
+    const g = res.gestures && res.gestures[0] && res.gestures[0][0];
+    const name = g && g.score > 0.6 ? g.categoryName : 'None';
+    if (name === this.gLast) this.gCount++; else { this.gLast = name; this.gCount = 1; this.gFired = false; }
+    if (this.gFired || this.gCount < 3) return;
+    if (name === 'Thumb_Up' || name === 'Thumb_Down') {
+      const high = name === 'Thumb_Up';
+      if (window.CB && CB._cannonball_set_gear) CB._cannonball_set_gear(high ? 1 : 0);
+      this.gFired = true;
+      if (this.onShift) this.onShift(high);
+    }
+  },
+
   // Raw steering signal from landmarks for the current mode.
   measure(lm) {
     const w = this.video.videoWidth || 320, h = this.video.videoHeight || 240;
@@ -93,6 +132,7 @@ const Face = {
     let res;
     try { res = this.landmarker.detectForVideo(v, performance.now()); } catch (e) { return; }
     const lm = res.faceLandmarks && res.faceLandmarks[0];
+    this.checkGesture(v);
     if (!lm) {
       if (this.seen) this.lostAt = performance.now();
       this.seen = false; this.raw = null;
@@ -231,6 +271,14 @@ Controls.register({
     const preview = el('div', 'face-preview' + (s.facePreview ? '' : ' hidden'), null, layer);
     const lost = el('div', 'face-lost hidden', 'Face lost: look at the screen', layer);
     holdButton(layer, 'small centre-btn', 'CALIBRATE', (d) => { if (d) openCal(); });
+    const gearTag = el('div', 'gear-tag', 'LOW', layer);
+    let flashT = 0;
+    Face.onShift = (high) => {
+      gearTag.textContent = (high ? '👍 HIGH' : '👎 LOW');
+      gearTag.classList.add('flash');
+      flashT = performance.now();
+    };
+    if (s.faceGestureGears) Face.loadGestures();
     pedals(layer, ctl, { cls: 'split' });
 
     const showPreview = () => { if (Face.video && s.facePreview) { Face.video.className = 'face-video'; preview.appendChild(Face.video); } };
@@ -245,13 +293,17 @@ Controls.register({
       ctl.state.steer = Face.smooth;
       ctl.state.brake = ctl.pedalBrake || (Face.settings().faceMouthBrake && Face.seen && Face.mouth > 0.08) ? 1 : 0;
       lost.classList.toggle('hidden', Face.seen || !Face.cal());
+      if (performance.now() - flashT > 900) {
+        gearTag.classList.remove('flash');
+        if (window.CB && CB._cannonball_get_gear) gearTag.textContent = CB._cannonball_get_gear() ? 'HIGH' : 'LOW';
+      }
     };
     requestAnimationFrame(this._tick);
 
     if (!Face.cal()) openCal();
     else { showPreview(); Face.load().then(() => { Face.start(); }); }
   },
-  detach() { Face.stopCamera(); Face.onSample = null; },
+  detach() { Face.stopCamera(); Face.onSample = null; Face.onShift = null; },
   options(p) {
     const b = el('button', 'secondary', 'Calibrate face steering', p);
     b.addEventListener('click', () => { toggleSettings(false); if (this._openCal) this._openCal(); });
@@ -259,5 +311,7 @@ Controls.register({
     slider(p, 'Smoothing', 'faceSmooth', 0, 0.9, 0.05, (v) => Math.round(v * 100) + '%');
     checkbox(p, 'Open mouth to brake', 'faceMouthBrake');
     checkbox(p, 'Show camera preview', 'facePreview');
+    checkbox(p, 'Thumbs up / down to change gear', 'faceGestureGears');
+    const note = el('small', null, 'Hold a thumbs up for HIGH gear, thumbs down for LOW, in view of the camera.', p);
   },
 });

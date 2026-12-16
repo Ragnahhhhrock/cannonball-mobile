@@ -87,6 +87,9 @@
   .face-video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
   .face-lost { position: absolute; left: 50%; top: 40%; transform: translateX(-50%); background: rgba(200,0,0,.7);
     padding: 8px 14px; border-radius: 10px; font-weight: 600; }
+  .gear-tag { position: absolute; right: max(150px, env(safe-area-inset-right)); bottom: 20px; padding: 6px 12px; border-radius: 10px;
+    background: rgba(0,0,0,.55); font-weight: 700; font-size: 15px; letter-spacing: 1px; transition: transform .15s; }
+  .gear-tag.flash { background: #ffcc33; color: #000; transform: scale(1.25); }
   #face-cal { position: fixed; inset: 0; z-index: 30; background: #000; display: flex; align-items: center; justify-content: center;
     gap: 24px; padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
   @media (orientation: portrait) { #face-cal { flex-direction: column; } }

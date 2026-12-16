@@ -25,7 +25,7 @@ set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${web_flags} \
     -sEXPORTED_RUNTIME_METHODS=FS,callMain,IDBFS,addRunDependency,removeRunDependency \
     -sMODULARIZE=1 \
     -sEXPORT_NAME=createCannonball \
-    -sEXPORTED_FUNCTIONS=_main,_cannonball_pause_audio,_cannonball_set_analog,_cannonball_set_button,_cannonball_get_state \
+    -sEXPORTED_FUNCTIONS=_main,_cannonball_pause_audio,_cannonball_set_analog,_cannonball_set_button,_cannonball_get_state,_cannonball_set_gear,_cannonball_get_gear \
     -sENVIRONMENT=web \
     -lidbfs.js \
     --preload-file ${CMAKE_CURRENT_LIST_DIR}/../res/tilemap.bin@/res/tilemap.bin \

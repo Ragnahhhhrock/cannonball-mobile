@@ -273,6 +273,18 @@ extern "C" EMSCRIPTEN_KEEPALIVE void cannonball_set_button(int button, int down)
         input.keys[button] = down != 0;
 }
 
+// Set the gear directly (0 = low, 1 = high), e.g. from hand gestures. Ignored with automatic gears.
+extern "C" EMSCRIPTEN_KEEPALIVE void cannonball_set_gear(int high)
+{
+    if (config.controls.gear != config.controls.GEAR_AUTO)
+        oinputs.gear = high != 0;
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE int cannonball_get_gear()
+{
+    return oinputs.gear ? 1 : 0;
+}
+
 extern "C" EMSCRIPTEN_KEEPALIVE int cannonball_get_state()
 {
     return state;
