@@ -174,7 +174,9 @@ const Face = {
   measureHandSize(hands) {
     const w = this.video.videoWidth || 320, h = this.video.videoHeight || 240;
     let t = 0;
-    for (const lm of hands) t += Math.hypot((lm[0].x - lm[9].x) * w, (lm[0].y - lm[9].y) * h) / h;
+    // palm triangle: wrist, index knuckle, pinky knuckle. Steadier than one bone.
+    const d = (lm, a, b) => Math.hypot((lm[a].x - lm[b].x) * w, (lm[a].y - lm[b].y) * h);
+    for (const lm of hands) t += (d(lm, 0, 5) + d(lm, 0, 17) + d(lm, 5, 17)) / 3 / h;
     return t / hands.length;
   },
 
@@ -320,6 +322,7 @@ const FaceCal = {
     const camBox = root.querySelector('.fc-cam');
     Face.attachVideo(camBox, 'fc-video');
     const info = el('div', 'fc-info', Face.status(), root.querySelector('.fc-side'));
+    const gasInfo = hf ? el('div', 'fc-info', '', root.querySelector('.fc-side')) : null;
     const infoT = setInterval(() => { if (!root.contains(info)) clearInterval(infoT); else info.textContent = Face.status(); }, 500);
     const dots = root.querySelector('.fc-dots');
     const step = root.querySelector('#fc-step'), bar = root.querySelector('#fc-bar'), tag = root.querySelector('#fc-face');
@@ -348,6 +351,7 @@ const FaceCal = {
       if (raw != null && collecting) { const x = collecting(); if (x != null) samples.push(x); }
       const v = Face.steerFrom(raw);
       bar.style.transform = `translateX(${v * 50}%)`;
+      if (hf && gasInfo) gasInfo.textContent = Face.handSize != null ? `Hand size ${Math.round(Face.handSize * 1000)}${s.gasCal ? ' · gas ' + Math.round(Face.gasFrom(Face.handSize) * 100) + '%' : ''}` : '';
       if (wheel) wheel.style.transform = `rotate(${v * 90}deg)`;
       drawHands();
     };
@@ -392,14 +396,10 @@ const FaceCal = {
         if (hf) prompts[0] = 'Hold both hands up level at a relaxed distance, like gripping a wheel.';
         const total = hf ? 4 : 3;
         prompts = prompts.map((t, i) => `<i>Step ${i + 1} of ${total}</i> ` + t);
-        const centre = await capture(prompts[0], my);
-        if (hf) {
-          // resting hand size = no gas; sample it while the hands are still at the centre position
-          const sizes = [];
-          for (let i = 0; i < 8; i++) { if (Face.handSize != null) sizes.push(Face.handSize); await wait(50); }
-          sizes.sort((a, b) => a - b);
-          rest = sizes.length ? sizes[sizes.length >> 1] : null;
-        }
+        // In hands-free, the resting hand size (= no gas) is measured during the level step.
+        const sizes = [];
+        const centre = await capture(prompts[0], my, () => { if (Face.handSize != null) sizes.push(Face.handSize); return Face.raw; });
+        if (hf && sizes.length) { sizes.sort((a, b) => a - b); rest = sizes[sizes.length >> 1]; }
         const left = await capture(prompts[1], my);
         const right = await capture(prompts[2], my);
         if (Math.abs(left - centre) < 1e-3 || Math.abs(right - centre) < 1e-3 || Math.sign(left - centre) === Math.sign(right - centre)) {
@@ -410,8 +410,9 @@ const FaceCal = {
         Controls.save();
         if (hf) {
           const full = await capture('<i>Step 4 of 4</i> Keep the wheel level and push both hands toward the phone, like pressing the gas. That is <u>full gas</u>.', my, () => Face.handSize);
-          if (rest == null || full - rest < 0.012) {
-            step.textContent = 'Steering is set, but your hands didn\'t look closer for gas. Tap Recalibrate and push them further toward the phone.';
+          const grow = rest ? (full - rest) / rest : 0;
+          if (grow < 0.08) {
+            step.textContent = `Steering is set, but your hands only looked ${Math.round(grow * 100)}% bigger. Tap Recalibrate and push them a bit closer to the phone (about a hand's length).`;
             return;
           }
           s.gasCal = { rest, full };
@@ -519,7 +520,13 @@ function cameraScheme(def) {
       if (!Face.calOk()) openCal();
       else { showPreview(); Face.ready().then(() => Face.start()); }
     },
-    detach() { Face.stopCamera(); Face.onSample = null; Face.onShift = null; },
+    camera: true,
+    // Keep the camera running when switching straight to another camera scheme.
+    detach(next) {
+      Face.onSample = null; Face.onShift = null;
+      if (next && next.camera) { Face.attachVideo(document.getElementById('cam-park'), 'parked-video'); return; }
+      Face.stopCamera();
+    },
   }, def.scheme);
 }
 

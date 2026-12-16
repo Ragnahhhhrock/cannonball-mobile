@@ -50,7 +50,7 @@ const Controls = {
       const ok = await s.prepare(this);   // e.g. ask for motion or camera permission
       if (!ok) return false;
     }
-    if (this.active && this.active.detach) this.active.detach();
+    if (this.active && this.active.detach) this.active.detach(s);
     this.layer.innerHTML = '';
     this.layer.className = 'scheme-' + id;
     this.state.steer = this.state.accel = this.state.brake = 0;
