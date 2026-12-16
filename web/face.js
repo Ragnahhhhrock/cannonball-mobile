@@ -390,6 +390,8 @@ const FaceCal = {
         }
         let rest = null;
         if (hf) prompts[0] = 'Hold both hands up level at a relaxed distance, like gripping a wheel.';
+        const total = hf ? 4 : 3;
+        prompts = prompts.map((t, i) => `<i>Step ${i + 1} of ${total}</i> ` + t);
         const centre = await capture(prompts[0], my);
         if (hf) {
           // resting hand size = no gas; sample it while the hands are still at the centre position
@@ -404,16 +406,17 @@ const FaceCal = {
           step.textContent = 'Left and right looked the same. Tap Recalibrate and turn a bit further.';
           return;
         }
+        s[Face.calKey()] = { centre, left, right };
+        Controls.save();
         if (hf) {
-          const full = await capture('Now push both hands toward the camera, like pressing the gas. That is <u>full gas</u>.', my, () => Face.handSize);
-          if (rest == null || full - rest < 0.03) {
-            step.textContent = 'Couldn\'t see your hands get closer. Tap Recalibrate and push them further toward the phone.';
+          const full = await capture('<i>Step 4 of 4</i> Keep the wheel level and push both hands toward the phone, like pressing the gas. That is <u>full gas</u>.', my, () => Face.handSize);
+          if (rest == null || full - rest < 0.012) {
+            step.textContent = 'Steering is set, but your hands didn\'t look closer for gas. Tap Recalibrate and push them further toward the phone.';
             return;
           }
           s.gasCal = { rest, full };
+          Controls.save();
         }
-        s[Face.calKey()] = { centre, left, right };
-        Controls.save();
         step.textContent = hf ? 'Done. Steer with your hands, push toward the camera for gas, open your mouth to brake, nod up or down to change gear.'
                          : hands ? 'Done. The wheel should follow your hands. Tap Done to drive.'
                                  : 'Done. The bar should follow your head. Tap Done to drive.';

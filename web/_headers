@@ -2,9 +2,11 @@
   X-Content-Type-Options: nosniff
   Permissions-Policy: camera=(self), accelerometer=(self), gyroscope=(self)
 
+/
+  Cache-Control: no-cache
 /index.html
   Cache-Control: no-cache
-/app.js
+/*.js
   Cache-Control: no-cache
 /cannonball.*
   Cache-Control: no-cache
